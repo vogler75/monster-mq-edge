@@ -1,0 +1,10 @@
+MonsterMQ Edge
+Copyright 2026 Andreas Vogler
+
+This product includes software developed by Andreas Vogler
+(https://github.com/vogler75/monster-mq-edge).
+
+This product incorporates source code from Mochi-MQTT (MIT License):
+Copyright (c) 2023 Mochi-MQTT Organisation
+Copyright (c) 2019, 2022, 2023 Jonathan Blake (mochi-co)
+See THIRD_PARTY_NOTICES.txt for third-party license texts and notices.

@@ -921,6 +921,6 @@ sessions, subscriptions and offline queues are not shared between brokers.
 
 ## License
 
-MIT License. See [LICENSE](LICENSE) for details.
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for third-party open source licenses and notices, including the MIT license for code incorporated in `internal/mqtt/`.
