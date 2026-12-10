@@ -1,15 +1,15 @@
 # MonsterMQ Edge
 
-A native, single-binary MQTT broker that ships the same GraphQL API and storage
-schemas as MonsterMQ Core (the JVM-based broker), slimmed down for edge deployments
-on devices like the Raspberry Pi 4/5.
+A native, single-binary MQTT broker for edge deployments on devices like the
+Raspberry Pi 4/5. It shares the GraphQL contract for supported features and the
+persistent store layouts with MonsterMQ Core (the JVM-based broker).
 
 ## Highlights
 
 - **Single static binary** (~25 MB), zero CGO. Pure-Go SQLite via `modernc.org/sqlite`.
 - **MQTT 3.1 / 3.1.1 / 5.0** native server engine ([internal/mqtt/](internal/mqtt)) — TCP, WebSocket, TLS, WSS.
 - **Storage**: SQLite (default), PostgreSQL, MongoDB. Schemas are byte-compatible with MonsterMQ Core, so the same DB can be opened by either implementation.
-- **Archive groups** (last-value + history fanout, retention purging) — same model as MonsterMQ Core, plus a direct `WINCCOA` last-value and `dpGetPeriod` history store when embedded in `WCCOAmmq` ([winccoa/doc/winccoa-archive.md](winccoa/doc/winccoa-archive.md)).
+- **Archive groups** (last-value + history fanout, retention purging) — same model as MonsterMQ Core, plus a direct `WINCCOA` last-value and `dpGetPeriod` history store when embedded in `WCCOAmmq` ([WinCC OA archive docs](https://github.com/vogler75/monster-mq-edge-winccoa/blob/main/doc/winccoa-archive.md)).
 - **GraphQL API** with subscriptions, schema-parity with the existing dashboard.
 - **REST API** for publishing, bodyless current/retained/history reads, bulk and Influx writes, and SSE subscriptions.
 - **Prometheus & Grafana API** — `/metrics` scrape endpoint and PromQL HTTP API (`/api/v1/query`, `/api/v1/query_range`, `/api/v1/series`, `/api/v1/labels`) for Grafana's Prometheus data source. See [doc/grafana.md](doc/grafana.md).
@@ -21,18 +21,23 @@ on devices like the Raspberry Pi 4/5.
 - **Users + ACL** with bcrypt password hashing.
 - **Periodic metrics** surfaced via `Broker.metrics`/`metricsHistory`; history can be persisted or kept in memory.
 - **WinCC Unified bridge** — GraphQL/WebSocket or Open Pipe transport into local MQTT topics.
-- **WinCC Open Architecture bridge** — GraphQL/WebSocket subscriptions from `dpQueryConnectSingle` into local MQTT topics, or embedded C++ API manager ([winccoa/README.md](winccoa/README.md)).
-- No OPC UA / Sparkplug / GenAI / flows.
+- **WinCC Open Architecture bridge** — GraphQL/WebSocket subscriptions from `dpQueryConnectSingle` into local MQTT topics, or embedded C++ API manager ([WinCC OA manager repo](https://github.com/vogler75/monster-mq-edge-winccoa)).
+- **GenAI** — optional assistant and provider management (`Features.GenAi`).
+- No OPC UA / Sparkplug / flows.
 
 ## Getting Started
 
-**Clone:**
+**Install [Go](https://go.dev/dl/)** (1.26 or newer, see [go.mod](go.mod)),
+Python 3.9+, and Node.js/npm if you need to build the dashboard assets.
+
+**Clone** the broker and dashboard next to each other. The build reuses
+`dashboard/dist` if present; otherwise the Python build builds the dashboard with npm.
+
 ```bash
 git clone https://github.com/vogler75/monster-mq-edge
+git clone https://github.com/vogler75/monster-mq-dashboard dashboard
 cd monster-mq-edge
 ```
-
-**Install Go** (1.22+): https://go.dev/dl/
 
 Then build and run:
 ```bash
@@ -43,7 +48,10 @@ python make.py run -b     # Linux / macOS / Windows (Python 3.9+)
 
 **Releasing:** `python make.py release` finalizes the version, tags `vX.Y.Z` and pushes (rolling back on failure); `python make.py dev` then advances to the next `-dev` version. Pushing the tag starts the GitHub **Release** workflow (`.github/workflows/release.yml`), which builds the Debian packages (with the dashboard from the dashboard repository's `main` branch), creates the GitHub release and pushes `rocworks/monstermq-edge:<version>` and `:latest` for linux/amd64, arm64 and arm/v7. **Run workflow** on the Actions tab (or `gh workflow run release.yml --ref main`) pushes `rocworks/monstermq-edge:testing` from a branch. The workflow needs the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; `python make.py publish` remains available as a local fallback.
 
-Or use Make directly:
+Or use Make directly. If `../dashboard/dist` doesn't exist, install the dashboard's
+npm dependencies first from the dashboard checkout (`npm ci`), then run these
+commands from Edge:
+
 ```bash
 make build
 ./bin/monstermq-edge -config config.yaml.example
@@ -860,9 +868,11 @@ reports the records injected and served as `messageBusIn` and
 
 ## Dashboard
 
-Set `Dashboard.Path` to a built `dashboard/dist` directory to serve the existing
-MonsterMQ dashboard against this broker. With no path set, a placeholder index
-page is served at `/` linking to the GraphQL playground.
+When `Dashboard.Enabled` is true, the broker serves its embedded MonsterMQ
+Dashboard at `/`. The standard build bundles assets from the separate
+[dashboard repo](https://github.com/vogler75/monster-mq-dashboard). To use a
+different build or develop the UI locally, set `Dashboard.Path` to a built
+`dashboard/dist` directory instead.
 
 ```yaml
 Dashboard:
