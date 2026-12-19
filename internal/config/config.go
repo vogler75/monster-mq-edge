@@ -659,7 +659,7 @@ func Default() *Config {
 		DefaultStoreType: StoreSQLite,
 		SQLite:           SQLiteConfig{Path: "./data/monstermq.db"},
 		UserManagement:   UserManagementConfig{Enabled: false, PasswordAlgorithm: "BCRYPT", AnonymousEnabled: true, AclCacheEnabled: true, AllowAnonymousLocalhost: false},
-		Metrics:          MetricsConfig{Enabled: true, CollectionIntervalSeconds: 1, RetentionHours: 168, MaxHistoryRows: 3600},
+		Metrics:          MetricsConfig{Enabled: true, CollectionIntervalSeconds: 5, RetentionHours: 168, MaxHistoryRows: 3600},
 		Logging:          LoggingConfig{Level: "INFO", MqttSyslogEnabled: false, RingBufferSize: 1000},
 		GraphQL: GraphQLConfig{
 			Enabled:                 true,

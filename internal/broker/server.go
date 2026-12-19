@@ -421,7 +421,7 @@ func build(cfg *config.Config, logger *slog.Logger, logBus *mlog.Bus, opts Optio
 	// Metrics collector (counts hooked into the storage hook)
 	interval := time.Duration(cfg.Metrics.CollectionIntervalSeconds) * time.Second
 	if interval <= 0 {
-		interval = time.Second
+		interval = 5 * time.Second
 	}
 	var collector *metrics.Collector
 	if cfg.Metrics.Enabled {

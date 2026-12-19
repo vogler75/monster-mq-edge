@@ -538,7 +538,7 @@ SQLite:
 Metrics:
   Enabled: true
   StoreType: MEMORY
-  CollectionIntervalSeconds: 1
+  CollectionIntervalSeconds: 5
   MaxHistoryRows: 3600
 
 Logging:

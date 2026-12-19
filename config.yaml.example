@@ -67,7 +67,7 @@ UserManagement:
 Metrics:
   Enabled: true
   StoreType: MEMORY
-  CollectionIntervalSeconds: 1
+  CollectionIntervalSeconds: 5
   RetentionHours: 168
   MaxHistoryRows: 3600
 

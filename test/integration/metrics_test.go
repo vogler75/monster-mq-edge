@@ -20,7 +20,9 @@ import (
 // TestMetricsCollectorAndPersistence publishes a few messages and confirms
 // the broker records broker-level metrics in SQLite and surfaces them via GraphQL.
 func TestMetricsCollectorAndPersistence(t *testing.T) {
-	srv, url := startWithGraphQL(t, 23010, 28010)
+	srv, url := startWithGraphQL(t, 23010, 28010, func(cfg *config.Config) {
+		cfg.Metrics.CollectionIntervalSeconds = 1
+	})
 	defer srv.Close()
 
 	pub := mqtt.NewClient(mqttOpts(23010, "metrics-pub"))
@@ -74,6 +76,7 @@ func TestMetricsCollectorAndPersistence(t *testing.T) {
 func TestMetricsMemoryStoreHistory(t *testing.T) {
 	srv, url := startWithGraphQL(t, 23013, 28013, func(cfg *config.Config) {
 		cfg.Metrics.StoreType = config.StoreMemory
+		cfg.Metrics.CollectionIntervalSeconds = 1
 		cfg.Metrics.MaxHistoryRows = 3
 	})
 	defer srv.Close()
@@ -102,6 +105,7 @@ func TestMetricsMemoryStoreHistory(t *testing.T) {
 func TestMetricsNoneKeepsLiveMetricsWithoutHistory(t *testing.T) {
 	srv, url := startWithGraphQL(t, 23014, 28014, func(cfg *config.Config) {
 		cfg.Metrics.StoreType = config.StoreNone
+		cfg.Metrics.CollectionIntervalSeconds = 1
 	})
 	defer srv.Close()
 	if srv.Storage().Metrics != nil {
@@ -174,6 +178,7 @@ func TestMqttClientMetricsCollectorAndPersistence(t *testing.T) {
 		cfg.NodeID = "mqtt-metrics-local"
 		cfg.SQLite.Path = bridgeDB
 		cfg.Features.MqttClient = true
+		cfg.Metrics.CollectionIntervalSeconds = 1
 	})
 	defer local.Close()
 	time.Sleep(800 * time.Millisecond)

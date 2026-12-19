@@ -58,7 +58,7 @@ type BrokerSnapshot struct {
 
 func New(store stores.MetricsStore, nodeID string, interval time.Duration, logger *slog.Logger) *Collector {
 	if interval <= 0 {
-		interval = time.Second
+		interval = 5 * time.Second
 	}
 	return &Collector{
 		store: store, nodeID: nodeID, interval: interval, logger: logger,
