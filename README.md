@@ -598,6 +598,25 @@ GraphQL:
   `SSL.WSS.*`, `GraphQL.KeyStorePath` / `KeyPath`) are still supported if a
   listener needs a different certificate.
 
+## Rate limiting
+
+```yaml
+MaxPublishRate: 1000     # Max messages/second a client can publish (0 = unlimited)
+MaxSubscribeRate: 1000   # Max messages/second a client can receive (0 = unlimited)
+```
+
+Both settings default to `0` (unlimited) and match MonsterMQ Core:
+
+- Every second, the broker checks each connected MQTT client's inbound publish
+  count (`MaxPublishRate`) and outbound delivered message count
+  (`MaxSubscribeRate`).
+- If a client exceeds either threshold, the broker logs a warning and
+  disconnects it (sending MQTT 5 DISCONNECT with reason code `0x96` /
+  `Message Rate Too High`).
+- Rate limiting applies only to network MQTT clients; internal inline
+  publishers (bridges, REST/GraphQL APIs, scripts, PeerLink) bypass these
+  checks.
+
 ## User management
 
 When `UserManagement.Enabled` is `true`, the broker ensures a default admin

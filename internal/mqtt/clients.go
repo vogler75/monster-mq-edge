@@ -465,6 +465,12 @@ func (cl *Client) Read(packetHandler ReadFn) error {
 
 	for {
 		if cl.Closed() {
+			// Preserve non-graceful stop causes (e.g. async rate-limit or
+			// takeover disconnects) so EstablishConnection delivers the Will
+			// instead of treating the exit as a graceful client DISCONNECT.
+			if cause := cl.StopCause(); cause != nil && !errors.Is(cause, packets.CodeDisconnect) {
+				return cause
+			}
 			return nil
 		}
 

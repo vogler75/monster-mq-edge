@@ -303,3 +303,46 @@ func TestDashboardBranding(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateRateLimits(t *testing.T) {
+	t.Run("default is unlimited", func(t *testing.T) {
+		cfg := Default()
+		if cfg.MaxPublishRate != 0 || cfg.MaxSubscribeRate != 0 {
+			t.Fatalf("expected 0 defaults, got publish=%d subscribe=%d", cfg.MaxPublishRate, cfg.MaxSubscribeRate)
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+	})
+
+	t.Run("loads from YAML", func(t *testing.T) {
+		tmp := filepath.Join(t.TempDir(), "config.yaml")
+		data := []byte("MaxPublishRate: 1000\nMaxSubscribeRate: 2500\n")
+		if err := os.WriteFile(tmp, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(tmp)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.MaxPublishRate != 1000 || cfg.MaxSubscribeRate != 2500 {
+			t.Fatalf("unexpected rates: publish=%d subscribe=%d", cfg.MaxPublishRate, cfg.MaxSubscribeRate)
+		}
+	})
+
+	t.Run("negative publish rate rejected", func(t *testing.T) {
+		cfg := Default()
+		cfg.MaxPublishRate = -1
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("expected validation error for negative MaxPublishRate")
+		}
+	})
+
+	t.Run("negative subscribe rate rejected", func(t *testing.T) {
+		cfg := Default()
+		cfg.MaxSubscribeRate = -5
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("expected validation error for negative MaxSubscribeRate")
+		}
+	})
+}

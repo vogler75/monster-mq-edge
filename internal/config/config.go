@@ -559,8 +559,10 @@ type Config struct {
 	WSS            Listener  `yaml:"WSS"`
 	NATS           int       `yaml:"NATS"`
 	NATSAddress    string    `yaml:"NATSAddress,omitempty"` // NATS bind address; empty = 0.0.0.0
-	SSL            SSLConfig `yaml:"SSL"`
-	MaxMessageSize int       `yaml:"MaxMessageSize"`
+	SSL              SSLConfig `yaml:"SSL"`
+	MaxMessageSize   int       `yaml:"MaxMessageSize"`
+	MaxPublishRate   int       `yaml:"MaxPublishRate"`   // max inbound publishes per client per second (0 = unlimited)
+	MaxSubscribeRate int       `yaml:"MaxSubscribeRate"` // max outbound deliveries per client per second (0 = unlimited)
 
 	// Per-connection MQTT buffers; 0 keeps the engine default. Each connected
 	// client allocates the two buffers; the write queue grows only while the
@@ -793,6 +795,9 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxMessageSize < 0 {
 		return fmt.Errorf("MaxMessageSize must be non-negative")
+	}
+	if c.MaxPublishRate < 0 || c.MaxSubscribeRate < 0 {
+		return fmt.Errorf("MaxPublishRate and MaxSubscribeRate must be non-negative")
 	}
 	if c.ClientWriteQueueSize < 0 || c.ClientReadBufferSize < 0 || c.ClientWriteBufferSize < 0 {
 		return fmt.Errorf("ClientWriteQueueSize, ClientReadBufferSize and ClientWriteBufferSize must be non-negative")

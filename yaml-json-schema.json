@@ -129,6 +129,18 @@
       "minimum": 0,
       "default": 1048576
     },
+    "MaxPublishRate": {
+      "type": "integer",
+      "description": "Maximum inbound PUBLISH messages per second per MQTT client before the client is disconnected. 0 = unlimited.",
+      "minimum": 0,
+      "default": 0
+    },
+    "MaxSubscribeRate": {
+      "type": "integer",
+      "description": "Maximum outbound PUBLISH messages per second delivered to an MQTT client before the client is disconnected. 0 = unlimited.",
+      "minimum": 0,
+      "default": 0
+    },
     "ClientWriteQueueSize": {
       "type": "integer",
       "description": "Live publishes queued per MQTT client before new ones are dropped. The queue grows on demand (8 bytes per entry) and is released once drained, so the limit costs memory only while a client is backlogged. 0 = engine default (65536).",

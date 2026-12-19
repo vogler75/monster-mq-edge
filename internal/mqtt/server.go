@@ -2004,6 +2004,11 @@ func (s *Server) processDisconnect(cl *Client, pk packets.Packet) error {
 		return packets.CodeDisconnectWillMessage
 	}
 
+	// Discard the Will immediately upon accepting a normal DISCONNECT
+	// [MQTT-3.14.4-3] [MQTT-3.1.2-10], before waiting for queued writes to
+	// flush: if the client closes its socket during writeAndWait, the writer
+	// stops the client with a write error, which Read() propagates.
+	atomic.StoreUint32(&cl.Properties.Will.Flag, 0)
 	s.loop.willDelayed.Delete(cl.ID)                      // [MQTT-3.1.3-9] [MQTT-3.1.2-8]
 	_ = cl.writeAndWait(nil, nil, disconnectFlushTimeout) // let acks queued before the DISCONNECT reach the client
 	cl.Stop(packets.CodeDisconnect)                       // [MQTT-3.14.4-2]

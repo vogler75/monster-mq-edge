@@ -24,10 +24,12 @@ type rawClient struct {
 
 	mu      sync.Mutex
 	waiters map[uint16]chan packets.Packet
-	msgs    chan packets.Packet
-	closed  chan struct{}
-	done    chan struct{} // closed by Close so a blocked reader gives up
-	connack chan packets.Packet
+	msgs       chan packets.Packet
+	closed     chan struct{}
+	closeErr   error
+	done       chan struct{} // closed by Close so a blocked reader gives up
+	connack    chan packets.Packet
+	disconnect chan packets.Packet
 }
 
 type rawConnect struct {
@@ -37,6 +39,10 @@ type rawConnect struct {
 	Username      string
 	Password      string
 	SessionExpiry uint32
+	WillTopic     string
+	WillPayload   []byte
+	WillQoS       byte
+	WillRetain    bool
 }
 
 func dialRaw(t testing.TB, port int, c rawConnect) (*rawClient, packets.Packet) {
@@ -51,10 +57,11 @@ func dialRaw(t testing.TB, port int, c rawConnect) (*rawClient, packets.Packet) 
 	rc := &rawClient{
 		t: t, conn: conn, version: c.Version,
 		waiters: map[uint16]chan packets.Packet{},
-		msgs:    make(chan packets.Packet, 1024),
-		closed:  make(chan struct{}),
-		done:    make(chan struct{}),
-		connack: make(chan packets.Packet, 1),
+		msgs:       make(chan packets.Packet, 1024),
+		closed:     make(chan struct{}),
+		done:       make(chan struct{}),
+		connack:    make(chan packets.Packet, 1),
+		disconnect: make(chan packets.Packet, 1),
 	}
 	pk := packets.Packet{
 		FixedHeader:     packets.FixedHeader{Type: packets.Connect},
@@ -82,6 +89,13 @@ func dialRaw(t testing.TB, port int, c rawConnect) (*rawClient, packets.Packet) 
 		pk.Properties.SessionExpiryInterval = c.SessionExpiry
 		pk.Properties.SessionExpiryIntervalFlag = true
 	}
+	if c.WillTopic != "" {
+		pk.Connect.WillFlag = true
+		pk.Connect.WillTopic = c.WillTopic
+		pk.Connect.WillPayload = c.WillPayload
+		pk.Connect.WillQos = c.WillQoS
+		pk.Connect.WillRetain = c.WillRetain
+	}
 	var buf bytes.Buffer
 	if err := pk.ConnectEncode(&buf); err != nil {
 		t.Fatalf("encode connect: %v", err)
@@ -108,14 +122,17 @@ func (c *rawClient) readLoop() {
 		_ = c.conn.SetReadDeadline(time.Time{})
 		hb := make([]byte, 1)
 		if _, err := c.conn.Read(hb); err != nil {
+			c.closeErr = err
 			return
 		}
 		n, err := decodeMqttLength(c.conn)
 		if err != nil {
+			c.closeErr = err
 			return
 		}
 		body := make([]byte, n)
 		if _, err := readFull(c.conn, body); err != nil {
+			c.closeErr = err
 			return
 		}
 		pk := packets.Packet{ProtocolVersion: c.version}
@@ -155,7 +172,13 @@ func (c *rawClient) readLoop() {
 				return
 			}
 		case packets.Disconnect:
-			return
+			_ = pk.DisconnectDecode(body)
+			select {
+			case c.disconnect <- pk:
+			default:
+			}
+			// Continue reading until the broker actually closes the TCP socket
+			// (EOF or reset) so c.closed reflects real transport closure.
 		}
 	}
 }

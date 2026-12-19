@@ -553,6 +553,13 @@ func build(cfg *config.Config, logger *slog.Logger, logBus *mlog.Bus, opts Optio
 		logger.Info("queued messages: disabled (relying on in-memory inflight)")
 	}
 
+	if cfg.MaxPublishRate > 0 || cfg.MaxSubscribeRate > 0 {
+		logger.Info("rate limits: enabled", "max_publish_rate", cfg.MaxPublishRate, "max_subscribe_rate", cfg.MaxSubscribeRate)
+		if err := server.AddHook(NewRateLimitHook(server, logger, cfg.MaxPublishRate, cfg.MaxSubscribeRate), nil); err != nil {
+			return nil, fmt.Errorf("add rate limit hook: %w", err)
+		}
+	}
+
 	// 5. Restore retained messages from storage into in-memory retained map.
 	// Skipped when RetainedStoreType is MEMORY: nothing is persisted, so there's
 	// nothing to restore — the in-memory map is the source of truth.
