@@ -4,6 +4,8 @@ A native, single-binary MQTT broker for edge deployments on devices like the
 Raspberry Pi 4/5. It shares the GraphQL contract for supported features and the
 persistent store layouts with MonsterMQ Core (the JVM-based broker).
 
+[Operator and API manual](doc/manual/README.md) · [All documentation](doc/README.md)
+
 ## Highlights
 
 - **Single static binary** (~25 MB), zero CGO. Pure-Go SQLite via `modernc.org/sqlite`.

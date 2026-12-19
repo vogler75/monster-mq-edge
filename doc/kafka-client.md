@@ -101,16 +101,13 @@ logged when the device starts. A value a property does not allow (for example
 `sasl.mechanism=GSSAPI`, a JKS store, `acks=2`) fails the device start with an
 error naming the property, as it fails the Kafka client in Core.
 
-## Differences from Core
+## Edge bridge behavior
 
-Deliberate, edge-only behaviour:
-
-1. Inbound messages are always published under client id `kafkaclient-<name>`
-   (Core keeps the envelope's `clientId` for `DEFAULT`/`JSON`). Loop
+1. Inbound messages are always published under client id `kafkaclient-<name>`. Loop
    prevention therefore works for every format.
 2. MQTT 5 properties carried in the `DEFAULT` envelope (content type,
    response topic, correlation data, user properties, expiry, payload format
-   indicator) are kept on inbound publish; Core drops them.
+   indicator) are kept on inbound publish.
 3. `messagesIn` counts only records actually published; dropped records count
    in `messagesDropped`, decode failures also in `errors`.
 4. Outbound messages wait in a bounded buffer (10000) while Kafka is slow or
@@ -124,9 +121,9 @@ Deliberate, edge-only behaviour:
    starting with `kafkaclient-`.
 8. Per-device metrics are not published under `$SYS/sessions/kafka/...`.
 9. `kafkaClient.update` refuses an input name that differs from the device
-   name. Core saves under the new name and leaves the old device running.
+   name.
 
-Smaller differences that follow from edge's engine and libraries:
+### Buffering, encoding and timestamps
 
 - Records written for a PeerLink replica carry no peer block or origin node in
   the `DEFAULT` trailer, and an empty content type, response topic or
@@ -136,17 +133,15 @@ Smaller differences that follow from edge's engine and libraries:
   them into its own 10000-message buffer right away, so this needs a stalled
   process.
 - `messagesOut` counts acknowledged records and failed sends count in
-  `errors`; Core counts on send.
+  `errors`.
 - A QoS above 2 in an incoming envelope is published as QoS 0.
 - Regexes use Go's RE2 syntax (no backreferences or lookaround; `$` and `.`
   treat line terminators slightly differently), and an empty match right after
   a match is not replaced again. Replacement strings follow Core exactly.
 - An outbound filter on a WinCC OA native namespace also sends the current
   values when the device starts.
-- A device with `nodeId` `local` starts at boot; Core starts it only after a
-  config change.
-- Timestamps in GraphQL use RFC 3339 with nanoseconds (Core trims the fraction
-  to 3, 6 or 9 digits).
+- A device with `nodeId` `local` starts at boot.
+- Timestamps in GraphQL use RFC 3339 with nanoseconds.
 
 ## Metrics
 

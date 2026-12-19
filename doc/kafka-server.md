@@ -105,37 +105,31 @@ servers.
 
 ---
 
-## Differences from the main broker
+## Edge Kafka request handling
 
-The main broker had several defects that this port fixes (tracked for Core in
-[vogler75/monster-mq#237](https://github.com/vogler75/monster-mq/issues/237)), plus a few protocol deviations.
-
-Fixed defects:
-
-* Produce no longer stores a record twice when the topic also matches a stream filter.
-* Long-poll Fetch is woken by new data of its stream (Core waits out `max_wait_ms` unless the Kafka topic and
-  MQTT topic names are equal).
-* Retention is per stream (Core uses the maximum over all streams).
-* Routing follows the configuration order (Core: hash-map order).
-* A failed queue write returns error 56 (`KAFKA_STORAGE_ERROR`), nothing is published (Core answered success).
-* Unsupported compression returns 76, a rejected write 29 (Core: 13 and 1).
+* Produce never stores a record twice when the topic also matches a stream filter.
+* Long-poll Fetch is woken by new data of its stream.
+* Retention is per stream.
+* Routing follows the configuration order.
+* A failed queue write returns error 56 (`KAFKA_STORAGE_ERROR`), nothing is published.
+* Unsupported compression returns 76, a rejected write 29.
 * Multi-partition Fetch, ListOffsets and OffsetCommit requests are parsed correctly; the v1 layouts of
   SaslAuthenticate, OffsetCommit and FindCoordinator are complete.
 * `kafkaServers` returns `advertisedHost`/`advertisedPort`; consumer-group lag covers all stores.
-* Store type `PostgreSQL` is recognised (Core falls back to in-memory SQLite).
-* `Kafka-Stream` devices and the YAML `KafkaServer:` block are not ported.
+* Store type `PostgreSQL` is recognised.
+* `Kafka-Stream` devices and the YAML `KafkaServer:` block are unsupported on Edge.
 
-Protocol deviations:
+### Client compatibility details
 
-* Fetch high watermark is `latest + 1` (the next offset), consistent with ListOffsets (Core: `MAX(offset_id)`).
+* Fetch high watermark is `latest + 1` (the next offset), consistent with `ListOffsets`.
 * ApiVersions with a version above 0 answers error 35 plus the v0 key list (KIP-511), so clients fall back.
-* `acks=0` Produce sends no response (Core answers, which desynchronises clients).
+* `acks=0` Produce sends no response.
 * SaslHandshake with an unsupported mechanism returns error 33; SASL PLAIN only. A failed SaslAuthenticate
   returns 58 and closes the connection.
 * A partition other than 0 returns error 3 (unknown topic or partition) on Produce, Fetch, ListOffsets and
   OffsetCommit.
 * The Fetch ACL check uses the stream's topic filter instead of the Kafka topic name; a denied fetch returns an
-  empty result with error 0, as Core.
+  empty result with error 0.
 * Produce stores into the stream named like the Kafka topic and the stream the orchestrator would pick for the
   MQTT topic (deduplicated).
 

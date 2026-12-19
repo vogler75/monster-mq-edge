@@ -220,6 +220,9 @@ the SHA-256 of its public key, which each broker logs at startup
 (`spkiSha256`):
 
 ```yaml
+NodeId: edge-a
+PeerLink:
+  Enabled: true
   Tls: { Enabled: true, AutoGenerate: true, ClientAuth: REQUIRED }
   Peers:
     - NodeId: edge-b
@@ -231,11 +234,24 @@ the SHA-256 of its public key, which each broker logs at startup
 
 Edge forwards to central, central sends nothing back:
 
+Use a separate configuration on each host. Generate one secret with `openssl rand -base64 32` and replace the placeholder on both hosts.
+
 ```yaml
-# on edge-a
+NodeId: edge-a
+PeerLink:
+  Enabled: true
+  Tls: { Enabled: true, AutoGenerate: true }
+  SharedSecrets: ["<base64 of 32 random bytes, same on both hosts>"]
   Peers:
     - { NodeId: central, Serve: true }                  # central may pull from edge-a
-# on central
+```
+
+```yaml
+NodeId: central
+PeerLink:
+  Enabled: true
+  Tls: { Enabled: true, AutoGenerate: true }
+  SharedSecrets: ["<base64 of 32 random bytes, same on both hosts>"]
   Peers:
     - { NodeId: edge-a, Address: "edge-a:1890", Serve: false }   # central pulls, never serves
 ```
@@ -265,9 +281,11 @@ archive groups and standby bridges (see
 where only one side enables it stays dense.
 
 ```yaml
+NodeId: edge-a
 PeerLink:
   Enabled: true
-  # Tls, SharedSecrets, Log ... as before
+  Tls: { Enabled: true, AutoGenerate: true }
+  SharedSecrets: ["<base64 of 32 random bytes, same on both hosts>"]
   Interest: { Enabled: true }       # same on every host; see 4.9 for the tuning keys
   Peers:
     - { NodeId: edge-a, Address: "edge-a.local:1890" }
