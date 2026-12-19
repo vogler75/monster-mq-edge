@@ -1,9 +1,14 @@
 NodeId: edge
 
 TCP:  { Enabled: true,  Port: 1883, Address: "0.0.0.0" }
-TCPS: { Enabled: false, Port: 8883, Address: "0.0.0.0", KeyStorePath: "", KeyStorePassword: "" }
+TCPS: { Enabled: false, Port: 8883, Address: "0.0.0.0" }
 WS:   { Enabled: true,  Port: 1884, Address: "0.0.0.0" }
 WSS:  { Enabled: false, Port: 8884, Address: "0.0.0.0" }
+
+SSL:
+  KeyStoreType: PEM
+  KeyStorePath: "/cfg-data/server.crt"
+  KeyPath: "/cfg-data/server.key"
 MaxMessageSize: 1048576
 QueuedMessagesEnabled: false
 
@@ -40,9 +45,7 @@ GraphQL:
   Port: 4000
   TLSPort: 4443
   TLSAddress: "0.0.0.0"
-  RequireHTTPSFromOutside: false  
-  KeyStorePath: "/cfg-data/server.crt" # Path to certificate PEM (defaults to SSL.KeyStorePath or data/server.crt)
-  KeyPath: "/cfg-data/server.key"      # Path to private key PEM (defaults to SSL.KeyPath or data/server.key)
+  RequireHTTPSFromOutside: false
 
 Features:
   DeviceImportExport: true

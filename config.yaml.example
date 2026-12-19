@@ -1,21 +1,22 @@
 NodeId: edge-rpi-01
 
 TCP:  { Enabled: true,  Port: 1883, Address: "0.0.0.0" }  # use "::" for IPv6
-TCPS: { Enabled: false, Port: 8883, Address: "0.0.0.0", KeyStorePath: "data/keystore", KeyStorePassword: "" }
+TCPS: { Enabled: false, Port: 8883, Address: "0.0.0.0" }
 WS:   { Enabled: true,  Port: 1884, Address: "0.0.0.0" }
-WSS:  { Enabled: false, Port: 8884, Address: "0.0.0.0", KeyStorePath: "data/keystore", KeyStorePassword: "" }
+WSS:  { Enabled: false, Port: 8884, Address: "0.0.0.0" }
 NATS: 0  # NATS protocol port, e.g. 4222 (0 = disabled)
 # NATSAddress: "0.0.0.0"  # NATS bind address, e.g. 127.0.0.1 for loopback only
 
-# SSL:
-#   KeyStoreType: PEM
-#   KeyStorePath: data/server.crt
-#   KeyPath: data/server.key
-#   ClientAuth: REQUEST               # NONE, REQUEST, or REQUIRED
-#   TrustStoreType: PEM
-#   TrustStorePath: data/ca.crt
-#   UseIdentityAsUsername: true       # Use client certificate Common Name as username
-#   AutoCreateUser: false             # Auto-create user account on first connect
+# Shared TLS/SSL configuration used by TCPS, WSS, and GraphQL HTTPS unless overridden per listener.
+SSL:
+  KeyStoreType: PEM
+  KeyStorePath: ./data/server.crt
+  KeyPath: ./data/server.key
+  # ClientAuth: REQUEST               # NONE, REQUEST, or REQUIRED (TCPS mTLS)
+  # TrustStoreType: PEM
+  # TrustStorePath: ./data/ca.crt
+  # UseIdentityAsUsername: true       # Use client certificate Common Name as username
+  # AutoCreateUser: false             # Auto-create user account on first connect
 
 MaxMessageSize: 1048576
 
@@ -76,10 +77,8 @@ Logging:
 GraphQL:
   Enabled: true
   Port: 4000                      # HTTP port (plain). When defined (> 0), HTTP is enabled
-  TLSPort: 4443                   # HTTPS port (TLS). When defined (> 0), HTTPS is enabled (creates self-signed cert if missing)
+  TLSPort: 4443                   # HTTPS port (TLS). Uses SSL.KeyStorePath/KeyPath (creates self-signed cert if missing)
   RequireHTTPSFromOutside: false  # When true, outside requests on HTTP are redirected to HTTPS (localhost stays HTTP)
-  KeyStorePath: "./data/server.crt"# Path to certificate PEM (defaults to SSL.KeyStorePath or data/server.crt)
-  KeyPath: "./data/server.key"     # Path to private key PEM (defaults to SSL.KeyPath or data/server.key)
 
 Dashboard:
   Enabled: true

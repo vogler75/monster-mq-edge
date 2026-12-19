@@ -1,17 +1,18 @@
 TCP:  { Enabled: true,  Port: 1883, Address: "0.0.0.0" }  # use "::" for IPv6
-TCPS: { Enabled: false, Port: 8883, Address: "0.0.0.0", KeyStorePath: "data/keystore", KeyStorePassword: "" }
+TCPS: { Enabled: false, Port: 8883, Address: "0.0.0.0" }
 WS:   { Enabled: true,  Port: 1884, Address: "0.0.0.0" }
-WSS:  { Enabled: false, Port: 8884, Address: "0.0.0.0", KeyStorePath: "data/keystore", KeyStorePassword: "" }
+WSS:  { Enabled: false, Port: 8884, Address: "0.0.0.0" }
 
-# SSL:
-#   KeyStoreType: PEM
-#   KeyStorePath: data/server.crt
-#   KeyPath: data/server.key
-#   ClientAuth: REQUEST               # NONE, REQUEST, or REQUIRED
-#   TrustStoreType: PEM
-#   TrustStorePath: data/ca.crt
-#   UseIdentityAsUsername: true       # Use client certificate Common Name as username
-#   AutoCreateUser: false             # Auto-create user account on first connect
+# Shared TLS/SSL configuration used by TCPS, WSS, and GraphQL HTTPS unless overridden per listener.
+SSL:
+  KeyStoreType: PEM
+  KeyStorePath: data/server.crt
+  KeyPath: data/server.key
+  # ClientAuth: REQUEST               # NONE, REQUEST, or REQUIRED (TCPS mTLS)
+  # TrustStoreType: PEM
+  # TrustStorePath: data/ca.crt
+  # UseIdentityAsUsername: true       # Use client certificate Common Name as username
+  # AutoCreateUser: false             # Auto-create user account on first connect
 
 MaxMessageSize: 1048576
 

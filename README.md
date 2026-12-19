@@ -559,6 +559,45 @@ payloads are queued, memory can grow quickly. For small devices, either size the
 workload conservatively or set `QueuedMessagesEnabled: false` to rely on
 the in-process inflight handling instead.
 
+## TLS / SSL configuration
+
+Configure the server certificate and private key once in the top-level `SSL`
+section. `TCPS`, `WSS`, and `GraphQL` (HTTPS) all inherit `SSL.KeyStorePath`
+and `SSL.KeyPath` automatically when they do not set their own certificate
+fields:
+
+```yaml
+TCPS: { Enabled: true, Port: 8883, Address: "0.0.0.0" }
+WSS:  { Enabled: true, Port: 8884, Address: "0.0.0.0" }
+
+SSL:
+  KeyStoreType: PEM
+  KeyStorePath: ./data/server.crt
+  KeyPath: ./data/server.key
+  # Optional mTLS for TCPS:
+  # ClientAuth: REQUEST             # NONE, REQUEST, or REQUIRED
+  # TrustStoreType: PEM
+  # TrustStorePath: ./data/ca.crt
+  # UseIdentityAsUsername: true     # Use client certificate CN as username
+  # AutoCreateUser: false
+
+GraphQL:
+  Enabled: true
+  Port: 4000
+  TLSPort: 4443
+```
+
+- **GraphQL HTTPS (`TLSPort > 0`)** falls back to `SSL.KeyStorePath` /
+  `SSL.KeyPath`, or to `data/server.crt` / `data/server.key` if `SSL` is unset,
+  and auto-generates a self-signed certificate if the files do not exist yet.
+  It does not use `SSL.ClientAuth` or `SSL.TrustStorePath`.
+- **TCPS and WSS** require an existing PEM certificate and key (no
+  auto-generation). `TCPS` also inherits `SSL.ClientAuth`,
+  `SSL.TrustStorePath`, `SSL.UseIdentityAsUsername`, and `SSL.AutoCreateUser`.
+- Per-listener overrides (`TCPS.KeyStorePath`, `WSS.KeyStorePath`,
+  `SSL.WSS.*`, `GraphQL.KeyStorePath` / `KeyPath`) are still supported if a
+  listener needs a different certificate.
+
 ## User management
 
 When `UserManagement.Enabled` is `true`, the broker ensures a default admin
