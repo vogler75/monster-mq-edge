@@ -1,0 +1,12 @@
+Release v0.1.21
+Built from commit: 26f21d6
+Date: 2026-12-19 14:43:04
+
+Changes since v0.1.20:
+---
+26f21d6 feat(broker): add MaxPublishRate and MaxSubscribeRate limits
+e37cbf3 docs(docker): add Docker Hub description and headline
+65e3922 docs(config): centralize TLS certificates in shared SSL section
+4c654fe docs: refresh Edge agent and setup guides
+23e879d chore(license): switch license from MIT to Apache 2.0
+4177390 chore(license): switch license from GPL v3.0 to MIT
