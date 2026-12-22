@@ -1,0 +1,9 @@
+Release v0.1.22
+Built from commit: 34a5263
+Date: 2026-12-22 07:59:27
+
+Changes since v0.1.21:
+---
+34a5263 docs: add Edge broker manual and update MQTT, Redis, Kafka and PeerLink guides
+06edf42 chore(metrics): default CollectionIntervalSeconds to 5s
+bfd1895 chore(version): prepare next version 0.1.22-dev
