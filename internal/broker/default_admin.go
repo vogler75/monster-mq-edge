@@ -62,8 +62,8 @@ func ensureDefaultAnonymous(ctx context.Context, cfg *config.Config, storage *st
 		Username:     defaultAnonymousUsername,
 		PasswordHash: "",
 		Enabled:      true,
-		CanSubscribe: false,
-		CanPublish:   false,
+		CanSubscribe: true,
+		CanPublish:   true,
 		IsAdmin:      false,
 	}); err != nil {
 		return fmt.Errorf("create default anonymous user: %w", err)

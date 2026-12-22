@@ -107,7 +107,7 @@ func TestEnsureDefaultAnonymousCreatesAnonymousWhenUserManagementEnabled(t *test
 	if user == nil {
 		t.Fatal("default anonymous user was not created")
 	}
-	if !user.Enabled || user.IsAdmin || user.CanSubscribe || user.CanPublish || user.PasswordHash != "" {
+	if !user.Enabled || user.IsAdmin || !user.CanSubscribe || !user.CanPublish || user.PasswordHash != "" {
 		t.Fatalf("unexpected default anonymous flags: %+v", user)
 	}
 
