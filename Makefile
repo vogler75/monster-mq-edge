@@ -48,13 +48,13 @@ build-amd64: prepare-dashboard
 
 build-all: build-amd64 build-arm64 build-armv7
 
-deb-arm64:
+deb-arm64: prepare-dashboard
 	./scripts/build-deb.sh --arch arm64
 
-deb-armv7:
+deb-armv7: prepare-dashboard
 	./scripts/build-deb.sh --arch armhf
 
-deb-amd64:
+deb-amd64: prepare-dashboard
 	./scripts/build-deb.sh --arch amd64
 
 deb-all: deb-arm64 deb-armv7 deb-amd64

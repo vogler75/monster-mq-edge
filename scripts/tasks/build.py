@@ -8,7 +8,7 @@ from mmqlib.cli import Command
 from mmqlib.proc import CommandError, require, run, succeeds
 
 from . import image
-from .common import IS_WINDOWS, build_binary, clean_outputs, find_bash, parser, read_version
+from .common import IS_WINDOWS, build_binary, clean_outputs, find_bash, parser, prepare_dashboard, read_version
 
 DEB_ARCHES = ("arm64", "armhf", "amd64")  # same order as the Makefile's deb-all
 
@@ -33,6 +33,7 @@ def _deb_bash() -> str:
 
 
 def build_debs(root: Path, bash: str) -> None:
+    prepare_dashboard(root)
     for arch in DEB_ARCHES:
         ui.info(f"  -> {arch}")
         run([bash, "scripts/build-deb.sh", "--arch", arch], cwd=root)

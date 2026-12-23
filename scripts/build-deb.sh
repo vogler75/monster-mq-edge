@@ -108,6 +108,12 @@ echo -e "Target Architecture : ${YELLOW}${DEB_ARCH}${NC} (Go: GOARCH=${GOARCH}${
 echo -e "Version             : ${YELLOW}${DEB_VERSION}${NC}"
 echo -e "Maintainer          : ${YELLOW}${MAINTAINER}${NC}"
 
+# A clean checkout contains only placeholder.html, which satisfies go:embed.
+if [ ! -s internal/dashboard/dist/index.html ]; then
+    echo "Missing dashboard index.html. Run 'python make.py build --deb' or 'make prepare-dashboard' first." >&2
+    exit 1
+fi
+
 # Define build and staging paths
 STAGING_DIR="dist/stage_${DEB_ARCH}"
 CONTROL_DIR="${STAGING_DIR}/control"
