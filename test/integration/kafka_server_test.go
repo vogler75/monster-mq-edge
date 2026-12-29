@@ -84,6 +84,7 @@ func TestKafkaServerEndToEnd(t *testing.T) {
 	defer cancel()
 
 	// Kafka producer -> MQTT subscriber (record key = MQTT topic).
+	publishStart := time.Now().Truncate(time.Millisecond)
 	prod, err := kgo.NewClient(kgo.SeedBrokers(broker), kgo.ClientID("it-producer"))
 	if err != nil {
 		t.Fatal(err)
@@ -110,15 +111,28 @@ func TestKafkaServerEndToEnd(t *testing.T) {
 	}
 	defer cons.Close()
 	seen := map[string]string{}
+	seenRecs := map[string]*kgo.Record{}
 	deadline := time.Now().Add(20 * time.Second)
 	for len(seen) < 2 && time.Now().Before(deadline) {
 		pctx, pcancel := context.WithTimeout(ctx, 3*time.Second)
 		fetches := cons.PollFetches(pctx)
 		pcancel()
-		fetches.EachRecord(func(r *kgo.Record) { seen[string(r.Key)] = string(r.Value) })
+		fetches.EachRecord(func(r *kgo.Record) {
+			seen[string(r.Key)] = string(r.Value)
+			seenRecs[string(r.Key)] = r
+		})
 	}
+	publishEnd := time.Now().Add(time.Second)
 	if seen["sensors/room1/temp"] != "21.5" || seen["sensors/room2/temp"] != "19" {
 		t.Fatalf("consumer saw %v", seen)
+	}
+	for k, r := range seenRecs {
+		if r.Timestamp.IsZero() || r.Timestamp.Before(publishStart) || r.Timestamp.After(publishEnd) {
+			t.Fatalf("record %q timestamp %v outside [%v, %v]", k, r.Timestamp, publishStart, publishEnd)
+		}
+		if r.Attrs.TimestampType() != 1 {
+			t.Fatalf("record %q timestamp type = %d, want 1 (LogAppendTime)", k, r.Attrs.TimestampType())
+		}
 	}
 
 	// Stored exactly once although the produced record was also published to MQTT.

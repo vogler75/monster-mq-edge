@@ -150,6 +150,11 @@ func decodeLegacy(set []byte, out []Record, depth int) ([]Record, error) {
 	return out, nil
 }
 
+// AttrLogAppendTime sets KIP-32 bit 3 on MessageSet v1 attributes to indicate
+// the timestamp is the broker's arrival (log append) time rather than client
+// create time.
+const AttrLogAppendTime int8 = 0x08
+
 // MessageV0 is one entry of an encoded MessageSet v0.
 type MessageV0 struct {
 	Offset     int64
@@ -164,6 +169,34 @@ func EncodeMessageSetV0(entries []MessageV0) []byte {
 		body := NewWriter()
 		body.Int8(0) // magic
 		body.Int8(0) // attributes
+		body.Bytes32(e.Key)
+		body.Bytes32(e.Value)
+		w.Int64(e.Offset)
+		w.Int32(int32(4 + body.Len()))
+		w.Int32(int32(crc32.ChecksumIEEE(body.Bytes())))
+		w.Raw(body.Bytes())
+	}
+	return w.Bytes()
+}
+
+// MessageV1 is one entry of an encoded MessageSet v1 (KIP-32).
+type MessageV1 struct {
+	Offset     int64
+	Timestamp  int64
+	Attributes int8
+	Key, Value []byte
+}
+
+// EncodeMessageSetV1 encodes entries as a MessageSet v1 (magic 1, KIP-32)
+// with a CRC32 (IEEE) per message covering magic, attributes, timestamp, key
+// and value.
+func EncodeMessageSetV1(entries []MessageV1) []byte {
+	w := NewWriter()
+	for _, e := range entries {
+		body := NewWriter()
+		body.Int8(1) // magic
+		body.Int8(e.Attributes)
+		body.Int64(e.Timestamp)
 		body.Bytes32(e.Key)
 		body.Bytes32(e.Value)
 		w.Int64(e.Offset)

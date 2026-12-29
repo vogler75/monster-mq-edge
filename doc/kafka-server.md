@@ -88,7 +88,9 @@ Produce (0..7), Fetch (0..10), ListOffsets (0..3), Metadata (0..4), OffsetCommit
 FindCoordinator (0), JoinGroup (0..2), Heartbeat (0..2), LeaveGroup (0..2), SyncGroup (0..2),
 SaslHandshake (0..1), ApiVersions (0), SaslAuthenticate (0..1), DescribeConfigs (0..1).
 
-* RecordBatch v2 and MessageSet v0/v1 are decoded; GZIP only. Fetch answers with MessageSet v0.
+* RecordBatch v2 and MessageSet v0/v1 are decoded; GZIP only. Fetch v2+ answers with MessageSet v1 (`magic = 1`,
+  `LogAppendTime`) carrying the broker arrival timestamp; Fetch v0–v1 answers with MessageSet v0 for backwards
+  compatibility.
 * Group coordination is stateless as in Core: every member leads its own one-member group, SyncGroup echoes the
   caller's assignment. Committed offsets are persisted in `kafka_offsets_<stream>`.
 * Not supported (as in Core): TLS, flexible versions, more than one partition, snappy/lz4/zstd, transactions,

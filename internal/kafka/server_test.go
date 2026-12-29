@@ -760,6 +760,87 @@ func TestFetchGroupsPartitionsPerTopic(t *testing.T) {
 	}
 }
 
+func TestFetchMessageSetVersionsAndTimestamps(t *testing.T) {
+	e := startServer(t, sensorsCfg(), nil)
+	arrival := time.Date(2026, 6, 15, 12, 30, 45, 678*int(time.Millisecond), time.UTC)
+	e.bus.Publish(stores.BrokerMessage{
+		MessageUUID: "ts-1",
+		TopicName:   "sensors/temp",
+		Payload:     []byte("22.4"),
+		Time:        arrival,
+	})
+	e.bus.Publish(stores.BrokerMessage{
+		MessageUUID: "ts-zero",
+		TopicName:   "sensors/zero",
+		Payload:     []byte("0"),
+	})
+	time.Sleep(3 * flushInterval)
+
+	// franz-go negotiates Fetch v2+ and receives MessageSet v1 with LogAppendTime.
+	cl := newClient(t, e, kgo.ConsumeTopics("sensors"), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	recs := consume(t, cl, 2, 5*time.Second)
+	if got := recs[0].Timestamp.UnixMilli(); got != arrival.UnixMilli() {
+		t.Fatalf("record 0 timestamp = %d, want %d", got, arrival.UnixMilli())
+	}
+	if tt := recs[0].Attrs.TimestampType(); tt != 1 {
+		t.Fatalf("record 0 timestamp type = %d, want 1 (LogAppendTime)", tt)
+	}
+	if got := recs[1].Timestamp.UnixMilli(); got != -1 {
+		t.Fatalf("record 1 (zero time) timestamp = %d, want -1", got)
+	}
+	if tt := recs[1].Attrs.TimestampType(); tt != 1 {
+		t.Fatalf("record 1 timestamp type = %d, want 1 (LogAppendTime)", tt)
+	}
+
+	// Raw Fetch v0 and v1 must still return MessageSet v0 (magic 0);
+	// raw Fetch v2 returns MessageSet v1 (magic 1, LogAppendTime, arrival ms).
+	raw := dialRaw(t, e)
+	for _, ver := range []int16{0, 1, 2} {
+		raw.send(wire.APIFetch, ver, 100+int32(ver), func(w *wire.Writer) {
+			w.Int32(-1) // replica
+			w.Int32(0)  // max wait
+			w.Int32(0)  // min bytes
+			w.Int32(1)  // 1 topic
+			w.String("sensors")
+			w.Int32(1)       // 1 partition
+			w.Int32(0)       // partition 0
+			w.Int64(1)       // offset 1
+			w.Int32(1 << 20) // max bytes
+		})
+		r := raw.recv()
+		r.Int32() // corr
+		if ver >= 1 {
+			r.Int32() // throttle
+		}
+		if r.Int32() != 1 || r.String() != "sensors" || r.Int32() != 1 {
+			t.Fatalf("v%d header", ver)
+		}
+		if r.Int32() != 0 || r.Int16() != 0 {
+			t.Fatalf("v%d partition error", ver)
+		}
+		r.Int64() // hwm
+		set := r.Bytes()
+		if len(set) < 26 {
+			t.Fatalf("v%d short record set: %d bytes", ver, len(set))
+		}
+		magic := set[16]
+		attrs := int8(set[17])
+		if ver < 2 {
+			if magic != 0 || attrs != 0 {
+				t.Fatalf("v%d: magic=%d attrs=0x%02x, want magic=0 attrs=0x00", ver, magic, attrs)
+			}
+		} else {
+			if magic != 1 || attrs != wire.AttrLogAppendTime {
+				t.Fatalf("v%d: magic=%d attrs=0x%02x, want magic=1 attrs=0x08", ver, magic, attrs)
+			}
+			gotTS := int64(binary.BigEndian.Uint64(set[18:26]))
+			if gotTS != arrival.UnixMilli() {
+				t.Fatalf("v%d: timestamp=%d, want %d", ver, gotTS, arrival.UnixMilli())
+			}
+		}
+	}
+}
+
 func TestRawSaslHandshakeV0(t *testing.T) {
 	e := authedEnv(t)
 	c := dialRaw(t, e)

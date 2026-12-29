@@ -588,11 +588,29 @@ func (h *req) fetch() {
 			if h.v >= 4 {
 				w.Int32(0) // aborted transactions
 			}
-			set := make([]wire.MessageV0, len(pr.entries))
-			for k, e := range pr.entries {
-				set[k] = wire.MessageV0{Offset: e.Offset, Key: []byte(e.Message.TopicName), Value: e.Message.Payload}
+			if h.v >= 2 {
+				set := make([]wire.MessageV1, len(pr.entries))
+				for k, e := range pr.entries {
+					ts := int64(-1) // NO_TIMESTAMP
+					if !e.Message.Time.IsZero() {
+						ts = e.Message.Time.UnixMilli()
+					}
+					set[k] = wire.MessageV1{
+						Offset:     e.Offset,
+						Timestamp:  ts,
+						Attributes: wire.AttrLogAppendTime,
+						Key:        []byte(e.Message.TopicName),
+						Value:      e.Message.Payload,
+					}
+				}
+				w.Bytes32(wire.EncodeMessageSetV1(set))
+			} else {
+				set := make([]wire.MessageV0, len(pr.entries))
+				for k, e := range pr.entries {
+					set[k] = wire.MessageV0{Offset: e.Offset, Key: []byte(e.Message.TopicName), Value: e.Message.Payload}
+				}
+				w.Bytes32(wire.EncodeMessageSetV0(set))
 			}
-			w.Bytes32(wire.EncodeMessageSetV0(set))
 		}
 	}
 }

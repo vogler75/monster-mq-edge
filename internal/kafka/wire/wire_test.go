@@ -259,6 +259,50 @@ func TestEncodeMessageSetV0RoundTrip(t *testing.T) {
 	}
 }
 
+func TestEncodeMessageSetV1RoundTrip(t *testing.T) {
+	set := EncodeMessageSetV1([]MessageV1{
+		{Offset: 7, Timestamp: 1700000000123, Attributes: AttrLogAppendTime, Key: []byte("a/b"), Value: []byte("hello")},
+		{Offset: 8, Timestamp: -1, Attributes: AttrLogAppendTime, Key: []byte("c"), Value: []byte{0, 1, 2}},
+	})
+	off := 0
+	for i, want := range []struct {
+		off  int64
+		ts   int64
+		attr int8
+	}{
+		{7, 1700000000123, AttrLogAppendTime},
+		{8, -1, AttrLogAppendTime},
+	} {
+		if got := int64(binary.BigEndian.Uint64(set[off:])); got != want.off {
+			t.Fatalf("msg %d offset %d, want %d", i, got, want.off)
+		}
+		size := int(binary.BigEndian.Uint32(set[off+8:]))
+		crc := binary.BigEndian.Uint32(set[off+12:])
+		body := set[off+16 : off+12+size]
+		if crc32.ChecksumIEEE(body) != crc {
+			t.Fatalf("msg %d crc mismatch", i)
+		}
+		if body[0] != 1 {
+			t.Fatalf("msg %d magic %d, want 1", i, body[0])
+		}
+		if int8(body[1]) != want.attr {
+			t.Fatalf("msg %d attributes 0x%02x, want 0x%02x", i, body[1], want.attr)
+		}
+		if gotTS := int64(binary.BigEndian.Uint64(body[2:10])); gotTS != want.ts {
+			t.Fatalf("msg %d timestamp %d, want %d", i, gotTS, want.ts)
+		}
+		off += 12 + size
+	}
+	if off != len(set) {
+		t.Fatal("trailing bytes")
+	}
+	recs, err := DecodeRecords(set)
+	if err != nil || len(recs) != 2 || string(recs[0].Key) != "a/b" || string(recs[0].Value) != "hello" ||
+		string(recs[1].Key) != "c" || !bytes.Equal(recs[1].Value, []byte{0, 1, 2}) {
+		t.Fatalf("recs=%+v err=%v", recs, err)
+	}
+}
+
 func TestSupportedRange(t *testing.T) {
 	if len(SupportedAPIs) != 15 {
 		t.Fatalf("want 15 APIs, got %d", len(SupportedAPIs))
