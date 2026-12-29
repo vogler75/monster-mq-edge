@@ -34,7 +34,7 @@ before deciding what to omit.
 - **Edit dashboard source in its own repo** (`../dashboard`), not in Edge's
   generated `internal/dashboard/dist/` bundle. Read its agent and design guides
   before editing. Don't add a separate UI here without approval.
-- Don't push directly to `main`, force-push shared branches, or skip git hooks.
+- Don't force-push shared branches or skip git hooks.
 
 ## Implementation
 
