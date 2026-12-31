@@ -1,0 +1,15 @@
+Release v0.1.23
+Built from commit: 6409417
+Date: 2026-12-31 09:25:41
+
+Changes since v0.1.22:
+---
+6409417 fix(queue): keep queued messages on reconnects and database failures
+5b2ed56 Update AGENTS.md
+ff09338 feat(kafka-server): use MessageSet v1 (magic 1) with arrival timestamp for Fetch v2+ (#45)
+75e2685 Merge pull request #44 from KevinJoosten/fix/retained-expiry-cap
+c9942c5 fix(build): embed the dashboard in Edge Debian packages
+b0f0182 chore(version): prepare next version 0.1.23-dev
+84b9159 fix(mqtt): forward only a publisher's own message expiry
+48b9a50 docs(broker): describe the retained expiry rule, not its history
+ad10f7b fix(broker): keep retained messages without a publisher expiry
