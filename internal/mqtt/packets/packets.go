@@ -140,6 +140,17 @@ type Packet struct {
 	Ignore          bool          // if true, do not perform any message forwarding operations
 	Will            bool          // the publish is a client's will message; never encoded, not copied by Copy
 	Canonical       string        // set on a virtual presentation copy: the canonical topic; never encoded, not copied by Copy
+	Deliveries      []Delivery    // persistent sessions the publish was routed to, for OnPublished; never encoded, not copied by Copy
+}
+
+// Delivery tells OnPublished what happened to a publish for one persistent
+// session. Its connection can change between the delivery and OnPublished, so
+// the state of the client at that time does not tell whether it got the
+// message.
+type Delivery struct {
+	ClientID string
+	Topic    string // the presentation name the message was delivered under
+	Kept     bool   // sent, or kept in the inflight messages of the session
 }
 
 // Forward describes a publish injected by the peer link. OnPublish,

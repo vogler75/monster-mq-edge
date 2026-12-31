@@ -192,3 +192,41 @@ func TestQueueHookHydratesEveryOwnNodeID(t *testing.T) {
 		t.Fatalf("queued own=%d peer=%d", own, peer)
 	}
 }
+
+// Whether a session needs the message from the queue depends on what the engine
+// did with it, not on whether the client is connected when the hook runs.
+func TestQueueHookFollowsDeliveries(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		connected  bool
+		deliveries []packets.Delivery
+		want       int64
+	}{
+		{"offline, not in the engine", false, nil, 1},
+		{"offline, kept as inflight", false, []packets.Delivery{{ClientID: "own", Topic: "a/1", Kept: true}}, 0},
+		{"connected since, missed", true, []packets.Delivery{{ClientID: "own", Topic: "a/1"}}, 1},
+		{"connected since, not in the engine before", true, nil, 1},
+		{"connected, delivered", true, []packets.Delivery{{ClientID: "own", Topic: "a/1", Kept: true}}, 0},
+		{"delivered under another name only", true, []packets.Delivery{{ClientID: "own", Topic: "b/1", Kept: true}}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newQueueEnv(t)
+			h := e.hook(t)
+			if tc.connected {
+				cl := e.srv.NewClient(nil, "test", "own", false)
+				cl.Properties.ProtocolVersion = 4
+				cl.Stop(nil) // keeps the replay from emptying the queue
+				h.OnSessionEstablished(cl, packets.Packet{})
+			}
+			h.OnPublished(nil, packets.Packet{
+				FixedHeader: packets.FixedHeader{Type: packets.Publish, Qos: 1},
+				TopicName:   "a/1",
+				Payload:     []byte("v"),
+				Deliveries:  tc.deliveries,
+			})
+			if n := e.count(t, "own"); n != tc.want {
+				t.Fatalf("%d messages queued, want %d", n, tc.want)
+			}
+		})
+	}
+}

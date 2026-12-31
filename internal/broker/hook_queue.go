@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"hash/maphash"
 	"log/slog"
 	"slices"
 	"strings"
@@ -47,12 +49,39 @@ type QueueHook struct {
 	pendingByPacketID map[string]map[uint16]string // clientID -> packetID -> messageUUID
 	pendingByUUID     map[string]map[string]uint16 // clientID -> messageUUID -> packetID
 
+	// online has the connection of each persistent client whose
+	// OnSessionEstablished has begun, and settling those that did so within
+	// settleTime: a publish that began before can still miss such a client.
+	online        map[string]*mqtt.Client
+	settling      map[string]time.Time
+	settlingCount atomic.Int32
+	replayLocks   [64]sync.Mutex // one replay at a time per client
+
+	// Completed messages to delete from the queue. A write for each of them
+	// would hold up the connection that acknowledges.
+	acks     chan queuedAck
+	stopAcks chan struct{}
+	acksDone chan struct{}
+	stopOnce sync.Once
+
 	// Set by WithPeerLink: hydrate only sessions of ownNode; queue replicas
 	// only with peer.Queue.
 	peerLink bool
 	ownNodes []string
 	peer     PeerPolicy
 }
+
+const (
+	settleTime = 10 * time.Second
+	// storeRetryDelay is the pause before a failed replay or acknowledgement
+	// is tried again, for example while the database restarts.
+	storeRetryDelay = 2 * time.Second
+	// replayPart limits the messages sent before the broker reads from the
+	// client, and those it has not acknowledged while the others follow.
+	replayPart = 1000
+)
+
+type queuedAck struct{ clientID, uuid string }
 
 // QueueHookOption configures NewQueueHook.
 type QueueHookOption func(*QueueHook)
@@ -94,11 +123,17 @@ func NewQueueHook(s *stores.Storage, subs *topic.SubscriptionIndex, server *mqtt
 		clientUsernames:   make(map[string]string),
 		pendingByPacketID: make(map[string]map[uint16]string),
 		pendingByUUID:     make(map[string]map[string]uint16),
+		online:            make(map[string]*mqtt.Client),
+		settling:          make(map[string]time.Time),
+		acks:              make(chan queuedAck, 10000),
+		stopAcks:          make(chan struct{}),
+		acksDone:          make(chan struct{}),
 	}
 	for _, o := range opts {
 		o(h)
 	}
 	h.hydratePersistentClients()
+	go h.ackLoop()
 	return h
 }
 
@@ -144,8 +179,8 @@ func (h *QueueHook) Provides(b byte) bool {
 }
 
 // OnPublished resolves matching subscriptions via the in-memory subscription
-// index, filters for persistent (clean=false) sessions that are currently
-// disconnected, and enqueues a copy of the message for each.
+// index, filters for persistent (clean=false) sessions the engine could not
+// deliver to, and enqueues a copy of the message for each.
 func (h *QueueHook) OnPublished(_ *mqtt.Client, pk packets.Packet) {
 	if pk.Ignore {
 		return // not delivered to online subscribers either
@@ -155,7 +190,8 @@ func (h *QueueHook) OnPublished(_ *mqtt.Client, pk packets.Packet) {
 	if f := pk.Forward; f != nil && (!h.peer.Queue || f.Will || f.Snapshot) {
 		return
 	}
-	if h.offlineCount.Load() == 0 {
+	if h.offlineCount.Load() == 0 && h.settlingCount.Load() == 0 &&
+		!slices.ContainsFunc(pk.Deliveries, func(d packets.Delivery) bool { return !d.Kept }) {
 		return
 	}
 
@@ -175,7 +211,7 @@ func (h *QueueHook) OnPublished(_ *mqtt.Client, pk packets.Packet) {
 // enqueueOffline queues the message under one presentation name for the
 // offline persistent sessions subscribed to it.
 func (h *QueueHook) enqueueOffline(ctx context.Context, pk packets.Packet, name, canonical string) {
-	subs, err := h.collectOfflineSubscribers(ctx, name)
+	subs, err := h.collectOfflineSubscribers(ctx, name, pk.Deliveries)
 	if err != nil {
 		h.logger.Warn("queue hook: collect offline subs failed", "topic", name, "err", err)
 		return
@@ -223,13 +259,29 @@ func (h *QueueHook) enqueueOffline(ctx context.Context, pk packets.Packet, name,
 	if len(result.Rejected) > 0 {
 		h.logger.Warn("queue hook: client queues full, message dropped", "topic", name, "clients", len(result.Rejected), "limit", h.maxQueueMessages)
 	}
+	h.replayMissed(result.Accepted)
+}
+
+// replayMissed sends a queued message to clients that have connected while it
+// was published. Their replay may have ended before the message was queued. For
+// a client that is still connecting, OnSessionEstablished does this.
+func (h *QueueHook) replayMissed(clientIDs []string) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, id := range clientIDs {
+		if cl := h.online[id]; cl != nil {
+			go h.replay(cl)
+		}
+	}
 }
 
 // collectOfflineSubscribers resolves the persisted subscription set for the
 // topic via the in-memory dual index (O(1) exact + O(depth) wildcard) and
-// keeps only those whose owning session is persistent (clean=false) and
-// currently disconnected.
-func (h *QueueHook) collectOfflineSubscribers(ctx context.Context, topicName string) ([]string, error) {
+// keeps only persistent (clean=false) sessions that need the message from the
+// queue. Whether a client is connected now does not tell that, because it can
+// have reconnected since the engine delivered the message. So deliveries
+// decides, and the connection state only selects the sessions to look at.
+func (h *QueueHook) collectOfflineSubscribers(ctx context.Context, topicName string, deliveries []packets.Delivery) ([]string, error) {
 	if h.subs == nil {
 		return nil, nil
 	}
@@ -237,31 +289,35 @@ func (h *QueueHook) collectOfflineSubscribers(ctx context.Context, topicName str
 	if len(candidates) == 0 {
 		return nil, nil
 	}
+	kept := make(map[string]bool, len(deliveries))
+	for _, d := range deliveries {
+		if d.Topic == topicName {
+			kept[d.ClientID] = kept[d.ClientID] || d.Kept
+		}
+	}
 	out := make([]string, 0, len(candidates))
 	h.mu.RLock()
 	for _, c := range candidates {
-		if _, off := h.offline[c.ClientID]; !off {
+		got, routed := kept[c.ClientID]
+		_, off := h.offline[c.ClientID]
+		_, settling := h.settling[c.ClientID]
+		if got || !off && !settling && !(routed && h.persistent[c.ClientID]) {
 			continue
 		}
 		out = append(out, c.ClientID)
 	}
 	h.mu.RUnlock()
-	// Confirm against live connection state: the offline set is maintained by
-	// session hooks and can briefly lag a reconnect.
-	live := out[:0]
-	for _, cid := range out {
-		if cl, ok := h.server.Clients.Get(cid); ok && !cl.Closed() {
-			continue
+	return slices.DeleteFunc(out, func(id string) bool {
+		// A client that has just come back without a persistent session gets
+		// its messages only live.
+		if h.server != nil {
+			if cl, ok := h.server.Clients.Get(id); ok && !cl.Closed() && !isPersistent(cl) {
+				return true
+			}
 		}
-
-		// Defense-in-depth: check if offline client is authorized to subscribe/read topicName
-		if !h.allowedRead(cid, topicName) {
-			continue
-		}
-
-		live = append(live, cid)
-	}
-	return live, nil
+		// Defense-in-depth: check if the client is authorized to subscribe/read topicName
+		return !h.allowedRead(id, topicName)
+	}), nil
 }
 
 // allowedRead checks the read ACL of a (possibly offline) client.
@@ -302,7 +358,7 @@ func (h *QueueHook) allowedRead(cid, topicName string) bool {
 //   - in-memory inflight empty     → post-restart (or first attach); no in-memory
 //     history. Drain our DB queue and replay.
 func (h *QueueHook) OnSessionEstablished(cl *mqtt.Client, _ packets.Packet) {
-	persistent := !((cl.Properties.ProtocolVersion == 5 && cl.Properties.Props.SessionExpiryInterval == 0) || (cl.Properties.ProtocolVersion < 5 && cl.Properties.Clean))
+	persistent := isPersistent(cl)
 	h.mu.Lock()
 	if !isCurrentClient(h.server, cl) {
 		// A newer connection with this client ID took over while the hooks of
@@ -313,9 +369,14 @@ func (h *QueueHook) OnSessionEstablished(cl *mqtt.Client, _ packets.Packet) {
 	if persistent {
 		h.persistent[cl.ID] = true
 		h.clientUsernames[cl.ID] = string(cl.Properties.Username)
+		h.online[cl.ID] = cl
+		h.settleLocked(cl.ID)
 	} else {
 		delete(h.persistent, cl.ID)
 		delete(h.clientUsernames, cl.ID)
+		delete(h.online, cl.ID)
+		delete(h.settling, cl.ID)
+		h.settlingCount.Store(int32(len(h.settling)))
 	}
 	delete(h.offline, cl.ID)
 	h.offlineCount.Store(int32(len(h.offline)))
@@ -330,22 +391,88 @@ func (h *QueueHook) OnSessionEstablished(cl *mqtt.Client, _ packets.Packet) {
 		}
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	h.replay(cl)
+}
+
+func isPersistent(cl *mqtt.Client) bool {
+	return !((cl.Properties.ProtocolVersion == 5 && cl.Properties.Props.SessionExpiryInterval == 0) || (cl.Properties.ProtocolVersion < 5 && cl.Properties.Clean))
+}
+
+// settleLocked marks a client as just connected for settleTime.
+func (h *QueueHook) settleLocked(clientID string) {
+	until := time.Now().Add(settleTime)
+	h.settling[clientID] = until
+	h.settlingCount.Store(int32(len(h.settling)))
+	time.AfterFunc(settleTime, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.settling[clientID].Equal(until) { // not connected again since
+			delete(h.settling, clientID)
+			h.settlingCount.Store(int32(len(h.settling)))
+		}
+	})
+}
+
+// replay sends the queued messages of a client. A long queue continues in the
+// background, because the broker must read acknowledgements and pings meanwhile.
+// When the store fails, it tries again as long as the client stays connected.
+func (h *QueueHook) replay(cl *mqtt.Client) {
+	if more, err := h.replayQueued(cl, true); more || err != nil {
+		go h.replayRest(cl, err)
+	}
+}
+
+func (h *QueueHook) replayRest(cl *mqtt.Client, err error) {
+	for more := true; more || err != nil; {
+		failed := err != nil
+		if failed {
+			h.logger.Warn("queue hook: replay failed", "client", cl.ID, "err", err)
+			time.Sleep(storeRetryDelay)
+		}
+		for h.pendingCount(cl.ID) >= replayPart && !cl.Closed() {
+			time.Sleep(20 * time.Millisecond)
+		}
+		more, err = h.replayQueued(cl, failed)
+	}
+}
+
+func (h *QueueHook) pendingCount(clientID string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.pendingByPacketID[clientID])
+}
+
+var replaySeed = maphash.MakeSeed()
+
+// replayQueued sends up to replayPart messages and reports whether there can be
+// more. It returns an error only if the store failed. start makes messages
+// available again that an earlier connection did not acknowledge.
+func (h *QueueHook) replayQueued(cl *mqtt.Client, start bool) (more bool, err error) {
+	lock := &h.replayLocks[maphash.String(replaySeed, cl.ID)%uint64(len(h.replayLocks))]
+	lock.Lock()
+	defer lock.Unlock()
+	if cl.Closed() || !isCurrentClient(h.server, cl) {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if err := h.store.Queue.ResetVisibility(ctx, cl.ID); err != nil {
-		h.logger.Warn("queue hook: reset visibility failed", "client", cl.ID, "err", err)
+	if start {
+		// This also writes the messages that still wait in memory.
+		if err := h.store.Queue.ResetVisibility(ctx, cl.ID); err != nil {
+			return false, fmt.Errorf("reset visibility: %w", err)
+		}
 	}
 
-	for {
+	for sent := 0; sent < replayPart; {
 		batch, err := h.store.Queue.Dequeue(ctx, cl.ID, 100)
 		if err != nil {
-			h.logger.Warn("queue hook: dequeue failed", "client", cl.ID, "err", err)
-			return
+			return false, fmt.Errorf("dequeue: %w", err)
 		}
 		if len(batch) == 0 {
-			return
+			return false, nil
 		}
+		sent += len(batch)
 		for _, m := range batch {
 			// Defense-in-depth: verify ACL authorization before writing packet to reconnected client
 			if h.server != nil && !h.server.Hooks().OnACLCheck(cl, m.TopicName, false) {
@@ -396,7 +523,7 @@ func (h *QueueHook) OnSessionEstablished(cl *mqtt.Client, _ packets.Packet) {
 			if m.QoS == 0 {
 				if err := cl.WritePacket(pk); err != nil {
 					h.logger.Warn("queue hook: write packet failed", "client", cl.ID, "topic", m.TopicName, "err", err)
-					return
+					return false, nil
 				}
 				if err := h.store.Queue.Ack(ctx, cl.ID, m.MessageUUID); err != nil {
 					h.logger.Warn("queue hook: ack failed", "client", cl.ID, "uuid", m.MessageUUID, "err", err)
@@ -406,7 +533,7 @@ func (h *QueueHook) OnSessionEstablished(cl *mqtt.Client, _ packets.Packet) {
 				pid, err := cl.NextPacketID()
 				if err != nil {
 					h.logger.Warn("queue hook: next packet id failed", "client", cl.ID, "err", err)
-					return
+					return false, nil
 				}
 				pk.PacketID = uint16(pid)
 				if ok := cl.State.Inflight.Set(pk); ok {
@@ -425,11 +552,12 @@ func (h *QueueHook) OnSessionEstablished(cl *mqtt.Client, _ packets.Packet) {
 						atomic.AddInt64(&h.server.Info.Inflight, -1)
 					}
 					h.deletePendingAck(cl.ID, pk.PacketID)
-					return
+					return false, nil
 				}
 			}
 		}
 	}
+	return true, nil
 }
 
 // subscriptionIdentifiers returns the MQTT v5 subscription identifiers of the
@@ -474,13 +602,7 @@ func (h *QueueHook) deletePendingAck(clientID string, packetID uint16) {
 	defer h.mu.Unlock()
 	if uuid, ok := h.pendingByPacketID[clientID][packetID]; ok {
 		delete(h.pendingByPacketID[clientID], packetID)
-		if h.pendingByUUID[clientID] != nil {
-			delete(h.pendingByUUID[clientID], uuid)
-		}
-		if len(h.pendingByPacketID[clientID]) == 0 {
-			delete(h.pendingByPacketID, clientID)
-			delete(h.pendingByUUID, clientID)
-		}
+		h.forgetPendingLocked(clientID, uuid)
 	}
 }
 
@@ -497,24 +619,107 @@ func (h *QueueHook) OnQosComplete(cl *mqtt.Client, pk packets.Packet) {
 	}
 	h.mu.Lock()
 	uuid, ok := h.pendingByPacketID[cl.ID][pk.PacketID]
+	delete(h.pendingByPacketID[cl.ID], pk.PacketID) // the client can use the id again
+	h.mu.Unlock()
 	if ok {
-		delete(h.pendingByPacketID[cl.ID], pk.PacketID)
-		if h.pendingByUUID[cl.ID] != nil {
-			delete(h.pendingByUUID[cl.ID], uuid)
-		}
-		if len(h.pendingByPacketID[cl.ID]) == 0 {
-			delete(h.pendingByPacketID, cl.ID)
-			delete(h.pendingByUUID, cl.ID)
+		// It counts as pending until it is deleted, so that no replay sends it again.
+		select {
+		case h.acks <- queuedAck{cl.ID, uuid}:
+		case <-h.acksDone:
 		}
 	}
-	h.mu.Unlock()
+}
 
-	if ok {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := h.store.Queue.Ack(ctx, cl.ID, uuid); err != nil {
-			h.logger.Warn("queue hook: ack failed on qos complete", "client", cl.ID, "packet_id", pk.PacketID, "uuid", uuid, "err", err)
+// ackLoop deletes completed messages from the queue, as many at once as have
+// arrived during the last write. After a failure it tries again.
+func (h *QueueHook) ackLoop() {
+	defer close(h.acksDone)
+	const maxAcks = 1000
+	var batch []queuedAck
+	for stopping := false; ; {
+		if len(batch) == 0 && !stopping {
+			select {
+			case a := <-h.acks:
+				batch = append(batch, a)
+			case <-h.stopAcks:
+				stopping = true
+			}
 		}
+	drain:
+		for len(batch) < maxAcks {
+			select {
+			case a := <-h.acks:
+				batch = append(batch, a)
+			default:
+				break drain
+			}
+		}
+		if len(batch) == 0 && stopping {
+			return
+		}
+		if batch = h.ackBatch(batch); len(batch) == 0 {
+			continue
+		}
+		if stopping {
+			return // sent again after the restart
+		}
+		select {
+		case <-time.After(storeRetryDelay):
+		case <-h.stopAcks:
+			stopping = true
+		}
+	}
+}
+
+// ackBatch returns the acknowledgements that could not be written.
+func (h *QueueHook) ackBatch(batch []queuedAck) (failed []queuedAck) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	byClient := make(map[string][]string)
+	for _, a := range batch {
+		byClient[a.clientID] = append(byClient[a.clientID], a.uuid)
+	}
+	acker, canBatch := h.store.Queue.(stores.QueueBatchAcker)
+	for clientID, uuids := range byClient {
+		var err error
+		if canBatch {
+			err = acker.AckBatch(ctx, clientID, uuids)
+		} else {
+			for _, uuid := range uuids {
+				if err = h.store.Queue.Ack(ctx, clientID, uuid); err != nil {
+					break
+				}
+			}
+		}
+		if err != nil {
+			h.logger.Warn("queue hook: ack failed on qos complete", "client", clientID, "n", len(uuids), "err", err)
+			for _, uuid := range uuids {
+				failed = append(failed, queuedAck{clientID, uuid})
+			}
+			continue
+		}
+		h.mu.Lock()
+		for _, uuid := range uuids {
+			h.forgetPendingLocked(clientID, uuid)
+		}
+		h.mu.Unlock()
+	}
+	return failed
+}
+
+// Stop writes the acknowledgements that still wait.
+func (h *QueueHook) Stop() error {
+	h.stopOnce.Do(func() { close(h.stopAcks) })
+	<-h.acksDone
+	return nil
+}
+
+// forgetPendingLocked removes a message whose packet id is already removed.
+func (h *QueueHook) forgetPendingLocked(clientID, uuid string) {
+	delete(h.pendingByUUID[clientID], uuid)
+	if len(h.pendingByUUID[clientID]) == 0 {
+		delete(h.pendingByPacketID, clientID)
+		delete(h.pendingByUUID, clientID)
 	}
 }
 
@@ -524,6 +729,7 @@ func (h *QueueHook) OnDisconnect(cl *mqtt.Client, _ error, expire bool) {
 		h.mu.Unlock()
 		return // the session lives on in the connection that took over
 	}
+	delete(h.online, cl.ID)
 	if expire {
 		delete(h.persistent, cl.ID)
 		delete(h.offline, cl.ID)
@@ -543,6 +749,7 @@ func (h *QueueHook) OnClientExpired(cl *mqtt.Client) {
 	h.mu.Lock()
 	delete(h.persistent, cl.ID)
 	delete(h.offline, cl.ID)
+	delete(h.online, cl.ID)
 	delete(h.clientUsernames, cl.ID)
 	h.offlineCount.Store(int32(len(h.offline)))
 	h.mu.Unlock()

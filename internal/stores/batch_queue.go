@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,6 +21,24 @@ type batchCommand struct {
 	flush *batchFlushRequest
 }
 
+const (
+	// maxBatchBytes limits one write. A database can reject a larger one
+	// (MonsterDB accepts 16 MiB per commit), and the same batch would then fail
+	// forever.
+	maxBatchBytes = 8 << 20
+	// maxPendingBytes limits the messages kept in memory while the database is
+	// not available. Messages beyond it are rejected.
+	maxPendingBytes = 64 << 20
+	// itemOverhead is the estimated size of a queued row without its payload.
+	itemOverhead = 256
+	// flushRetryDelay is the pause after a failed write.
+	flushRetryDelay = 500 * time.Millisecond
+)
+
+func (i *QueueBatchItem) size() int64 {
+	return int64(len(i.Message.Payload) + len(i.Message.TopicName) + itemOverhead)
+}
+
 type BatchingQueueStore struct {
 	underlying    QueueStore
 	ch            chan batchCommand
@@ -28,6 +47,7 @@ type BatchingQueueStore struct {
 	workerDone    chan struct{}
 	maxBatchSize  int
 	flushInterval time.Duration
+	pendingBytes  atomic.Int64 // accepted, but not written yet
 
 	// opsMu lets enqueues run concurrently but serializes purge and shutdown
 	// against admission. The worker never acquires it.
@@ -84,20 +104,24 @@ func (b *BatchingQueueStore) EnqueueMultiLimited(ctx context.Context, msg Broker
 	b.opsMu.RLock()
 	defer b.opsMu.RUnlock()
 
+	size := (&QueueBatchItem{Message: msg}).size()
 	accepted, rejected, err := b.reserve(clientIDs, limit)
 	if err != nil {
 		return QueueEnqueueResult{Rejected: append([]string(nil), clientIDs...)}, err
 	}
 	result := QueueEnqueueResult{Accepted: accepted, Rejected: rejected}
 	for i, clientID := range accepted {
+		b.pendingBytes.Add(size)
 		select {
 		case b.ch <- batchCommand{item: QueueBatchItem{ClientID: clientID, Message: msg}}:
 		case <-ctx.Done():
+			b.pendingBytes.Add(-size)
 			b.release(accepted[i:])
 			result.Accepted = accepted[:i]
 			result.Rejected = append(result.Rejected, accepted[i:]...)
 			return result, ctx.Err()
 		case <-b.closing:
+			b.pendingBytes.Add(-size)
 			b.release(accepted[i:])
 			result.Accepted = accepted[:i]
 			result.Rejected = append(result.Rejected, accepted[i:]...)
@@ -113,7 +137,7 @@ func (b *BatchingQueueStore) reserve(clientIDs []string, limit int64) (accepted,
 	if b.closed {
 		return nil, nil, ErrQueueStoreClosed
 	}
-	if b.flushErr != nil {
+	if b.flushErr != nil && b.pendingBytes.Load() >= maxPendingBytes {
 		return nil, nil, fmt.Errorf("queue batch flush failed: %w", b.flushErr)
 	}
 	accepted = make([]string, 0, len(clientIDs))
@@ -184,18 +208,35 @@ func (b *BatchingQueueStore) worker() {
 
 	batch := make([]QueueBatchItem, 0, b.maxBatchSize)
 	flushFailed := false
+	var retryAt time.Time
 	flush := func(ctx context.Context) error {
 		if len(batch) == 0 {
 			flushFailed = false
 			b.setFlushError(nil)
 			return nil
 		}
-		err := b.underlying.EnqueueBatch(ctx, batch)
-		flushFailed = err != nil
-		b.setFlushError(err)
-		if err == nil {
-			batch = batch[:0]
+		written := 0
+		var err error
+		for written < len(batch) && err == nil {
+			end, size := written, int64(0)
+			for end < len(batch) && end-written < b.maxBatchSize && (end == written || size+batch[end].size() <= maxBatchBytes) {
+				size += batch[end].size()
+				end++
+			}
+			if err = b.underlying.EnqueueBatch(ctx, batch[written:end]); err == nil {
+				b.pendingBytes.Add(-size)
+				written = end
+			}
 		}
+		// Keep only what is not written yet, and release the other payloads.
+		rest := copy(batch, batch[written:])
+		clear(batch[rest:])
+		batch = batch[:rest]
+		flushFailed = err != nil
+		if flushFailed {
+			retryAt = time.Now().Add(flushRetryDelay)
+		}
+		b.setFlushError(err)
 		return err
 	}
 
@@ -213,6 +254,9 @@ func (b *BatchingQueueStore) worker() {
 				cancel()
 			}
 		case <-ticker.C:
+			if flushFailed && time.Now().Before(retryAt) {
+				continue
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = flush(ctx)
 			cancel()
@@ -274,6 +318,28 @@ func (b *BatchingQueueStore) Ack(ctx context.Context, clientID, messageUUID stri
 	}
 	b.stateMu.Lock()
 	b.releaseLocked(clientID, 1)
+	b.stateMu.Unlock()
+	return nil
+}
+
+// AckBatch acknowledges in one write if the store can do that.
+func (b *BatchingQueueStore) AckBatch(ctx context.Context, clientID string, messageUUIDs []string) error {
+	acker, ok := b.underlying.(QueueBatchAcker)
+	if !ok {
+		for _, id := range messageUUIDs {
+			if err := b.Ack(ctx, clientID, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	b.opsMu.RLock()
+	defer b.opsMu.RUnlock()
+	if err := acker.AckBatch(ctx, clientID, messageUUIDs); err != nil {
+		return err
+	}
+	b.stateMu.Lock()
+	b.releaseLocked(clientID, int64(len(messageUUIDs)))
 	b.stateMu.Unlock()
 	return nil
 }

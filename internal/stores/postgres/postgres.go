@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 
@@ -45,13 +47,32 @@ func Open(ctx context.Context, dsn string) (*DB, error) {
 func (d *DB) Close() error { d.pool.Close(); return nil }
 func (d *DB) Pool() *pgxpool.Pool { return d.pool }
 
+// DSN adds the credentials to a connection URL, which can have parameters of
+// its own. A JDBC URL works too.
+func DSN(raw, username, password string) string {
+	raw = strings.TrimPrefix(raw, "jdbc:")
+	if username == "" && password == "" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err == nil && u.Scheme != "" {
+		if password != "" {
+			u.User = url.UserPassword(username, password)
+		} else {
+			u.User = url.User(username)
+		}
+		return u.String()
+	}
+	sep := "?"
+	if strings.Contains(raw, "?") {
+		sep = "&"
+	}
+	return fmt.Sprintf("%s%suser=%s&password=%s", raw, sep, url.QueryEscape(username), url.QueryEscape(password))
+}
+
 // Build constructs a Storage backed by Postgres.
 func Build(ctx context.Context, cfg *config.Config) (*stores.Storage, *DB, error) {
-	dsn := cfg.Postgres.URL
-	if cfg.Postgres.User != "" || cfg.Postgres.Pass != "" {
-		dsn = fmt.Sprintf("%s?user=%s&password=%s", dsn, cfg.Postgres.User, cfg.Postgres.Pass)
-	}
-	db, err := Open(ctx, dsn)
+	db, err := Open(ctx, DSN(cfg.Postgres.URL, cfg.Postgres.User, cfg.Postgres.Pass))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -474,6 +495,20 @@ const rawNumberExpr = `COALESCE(` +
 	`CASE WHEN encode(payload_blob, 'escape') ~ '^[ \t\n\r]*-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?[ \t\n\r]*$' ` +
 	`THEN (encode(payload_blob, 'escape'))::NUMERIC END)`
 
+// jsonPathExpr returns the operators that select a dotted field path as text.
+func jsonPathExpr(field string) string {
+	parts := strings.Split(field, ".")
+	var sb strings.Builder
+	for i, part := range parts {
+		op := "->"
+		if i == len(parts)-1 {
+			op = "->>"
+		}
+		sb.WriteString(op + "'" + strings.ReplaceAll(part, "'", "''") + "'")
+	}
+	return sb.String()
+}
+
 func (a *MessageArchive) GetAggregatedHistory(ctx context.Context, topics []string, startTime, endTime time.Time, intervalMinutes int, functions []string, fields []string) (*stores.AggregatedResult, error) {
 	if len(topics) == 0 {
 		return &stores.AggregatedResult{
@@ -524,14 +559,7 @@ func (a *MessageArchive) GetAggregatedHistory(ctx context.Context, topics []stri
 				valExpr = rawNumberExpr
 			} else {
 				jsonDocExpr := "COALESCE(payload_json, (convert_from(payload_blob, 'UTF8'))::jsonb)"
-				pathParts := strings.Split(field, ".")
-				if len(pathParts) == 1 {
-					valExpr = fmt.Sprintf("(%s->>'%s')::NUMERIC", jsonDocExpr, field)
-				} else {
-					jsonPath := strings.Join(pathParts[:len(pathParts)-1], "->")
-					lastField := pathParts[len(pathParts)-1]
-					valExpr = fmt.Sprintf("(%s->%s->>'%s')::NUMERIC", jsonDocExpr, jsonPath, lastField)
-				}
+				valExpr = fmt.Sprintf("(%s%s)::NUMERIC", jsonDocExpr, jsonPathExpr(field))
 			}
 
 			for _, fn := range functions {
@@ -1069,6 +1097,44 @@ func (q *QueueStore) Dequeue(ctx context.Context, clientID string, batchSize int
 	if batchSize <= 0 {
 		batchSize = 10
 	}
+	for {
+		out, err := q.dequeue(ctx, clientID, batchSize)
+		if !writeTooLarge(err) || batchSize == 1 {
+			return out, err
+		}
+		batchSize = (batchSize + 3) / 4
+	}
+}
+
+// writeTooLarge reports whether the database can do a write only in smaller
+// parts. PostgreSQL has no such limit, but MonsterDB accepts 16 MiB and 100,000
+// rows per commit, and an update counts with the whole row.
+func writeTooLarge(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "54000"
+}
+
+// inParts runs a write that selects its rows with LIMIT $1 until there are none
+// left, and returns their number.
+func (q *QueueStore) inParts(ctx context.Context, sql string, args ...any) (int64, error) {
+	limit, total := int64(20_000), int64(0)
+	for {
+		res, err := q.db.pool.Exec(ctx, sql, append([]any{limit}, args...)...)
+		if writeTooLarge(err) && limit > 1 {
+			limit = (limit + 3) / 4
+			continue
+		}
+		if err != nil {
+			return total, err
+		}
+		total += res.RowsAffected()
+		if res.RowsAffected() < limit {
+			return total, nil
+		}
+	}
+}
+
+func (q *QueueStore) dequeue(ctx context.Context, clientID string, batchSize int) ([]stores.BrokerMessage, error) {
 	now := time.Now().Unix()
 	newVT := now + int64(q.visibility.Seconds())
 	rows, err := q.db.pool.Query(ctx,
@@ -1110,7 +1176,15 @@ func (q *QueueStore) Dequeue(ctx context.Context, clientID string, batchSize int
 }
 
 func (q *QueueStore) ResetVisibility(ctx context.Context, clientID string) error {
-	_, err := q.db.pool.Exec(ctx, `UPDATE messagequeue SET vt = 0 WHERE client_id = $1`, clientID)
+	// Only hidden messages: a long queue must not be written again as a whole.
+	_, err := q.inParts(ctx, `UPDATE messagequeue SET vt = 0 WHERE msg_id IN
+		(SELECT msg_id FROM messagequeue WHERE client_id = $2 AND vt > $3 LIMIT $1)`, clientID, time.Now().Unix())
+	return err
+}
+
+// AckBatch implements stores.QueueBatchAcker.
+func (q *QueueStore) AckBatch(ctx context.Context, clientID string, messageUUIDs []string) error {
+	_, err := q.db.pool.Exec(ctx, `DELETE FROM messagequeue WHERE client_id=$1 AND message_uuid = ANY($2)`, clientID, messageUUIDs)
 	return err
 }
 
@@ -1119,18 +1193,11 @@ func (q *QueueStore) Ack(ctx context.Context, clientID, messageUUID string) erro
 	return err
 }
 func (q *QueueStore) PurgeForClient(ctx context.Context, clientID string) (int64, error) {
-	res, err := q.db.pool.Exec(ctx, `DELETE FROM messagequeue WHERE client_id=$1`, clientID)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected(), nil
+	return q.inParts(ctx, `DELETE FROM messagequeue WHERE msg_id IN
+		(SELECT msg_id FROM messagequeue WHERE client_id = $2 LIMIT $1)`, clientID)
 }
 func (q *QueueStore) PurgeAll(ctx context.Context) (int64, error) {
-	res, err := q.db.pool.Exec(ctx, `DELETE FROM messagequeue`)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected(), nil
+	return q.inParts(ctx, `DELETE FROM messagequeue WHERE msg_id IN (SELECT msg_id FROM messagequeue LIMIT $1)`)
 }
 func (q *QueueStore) Count(ctx context.Context, clientID string) (int64, error) {
 	var n int64

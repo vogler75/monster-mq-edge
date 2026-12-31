@@ -48,23 +48,23 @@ func (s *Server) resolveVirtualPublish(cl *Client, pk *packets.Packet) packets.C
 // publishToSubscribers delivers a canonical message under each of its
 // presentation names: the topic itself outside reserved roots plus every
 // virtual name projected by the active trees.
-func (s *Server) publishToSubscribers(pk packets.Packet) {
+func (s *Server) publishToSubscribers(pk packets.Packet) (deliveries []packets.Delivery) {
 	vr := s.VirtualTrees()
 	if vr == nil || pk.Ignore || len(pk.TopicName) == 0 {
-		s.deliverToSubscribers(pk, true)
-		return
+		return s.deliverToSubscribers(pk, true)
 	}
 	canonical := pk.TopicName
 	for _, name := range vr.Presentations(canonical) {
 		if name == canonical {
-			s.deliverToSubscribers(pk, true)
+			deliveries = append(deliveries, s.deliverToSubscribers(pk, true)...)
 			continue
 		}
 		p := pk
 		p.TopicName = name
 		p.Canonical = canonical
-		s.deliverToSubscribers(p, false)
+		deliveries = append(deliveries, s.deliverToSubscribers(p, false)...)
 	}
+	return deliveries
 }
 
 // selectRetained returns the retained messages for a filter as stored.

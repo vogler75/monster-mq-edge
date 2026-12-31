@@ -7,6 +7,7 @@ import (
 
 	"monstermq.io/edge/internal/config"
 	"monstermq.io/edge/internal/stores"
+	storepg "monstermq.io/edge/internal/stores/postgres"
 )
 
 const DefaultDatabaseConnectionName = "Default"
@@ -132,4 +133,4 @@ func IsDefaultDatabaseConnectionName(name string) bool {
 
 // PostgresDSN builds a connection string from a stored database connection
 // (URL plus optional username and password).
-func PostgresDSN(raw, username, password string) string { return postgresDSN(raw, username, password) }
+func PostgresDSN(raw, username, password string) string { return storepg.DSN(raw, username, password) }

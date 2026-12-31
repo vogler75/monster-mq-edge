@@ -602,6 +602,15 @@ func (cl *Client) settleBeforeTakeover(establishTimeout, grace time.Duration) {
 	}
 }
 
+// sessionEndsWithConnection reports whether nothing of the session is kept
+// after the network connection has closed.
+func (cl *Client) sessionEndsWithConnection() bool {
+	if cl.Properties.ProtocolVersion == 5 {
+		return cl.Properties.Props.SessionExpiryInterval == 0
+	}
+	return cl.Properties.Clean
+}
+
 func (cl *Client) IsTakenOver() bool {
 	return cl.State.isTakenOver.Load()
 }

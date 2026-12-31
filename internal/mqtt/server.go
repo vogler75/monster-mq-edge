@@ -549,7 +549,7 @@ func (s *Server) attachClient(cl *Client, listener string) error {
 	}
 	s.Log.Debug("client disconnected", "error", err, "client", cl.ID, "remote", cl.Net.Remote, "listener", listener)
 
-	expire := (cl.Properties.ProtocolVersion == 5 && cl.Properties.Props.SessionExpiryInterval == 0) || (cl.Properties.ProtocolVersion < 5 && cl.Properties.Clean)
+	expire := cl.sessionEndsWithConnection()
 	// A connection taken over by a new connection with the same client ID no
 	// longer owns the session: its end must not make the hooks, which track
 	// sessions by client ID, drop the state of the new connection.
@@ -664,8 +664,8 @@ func (s *Server) inheritClientSession(pk packets.Packet, cl *Client) bool {
 		}
 
 		existing.State.isTakenOver.Store(true)
-		if existing.State.Inflight.Len() > 0 {
-			cl.State.Inflight = existing.State.Inflight.Clone() // [MQTT-3.1.2-5]
+		if inflight := existing.State.Inflight.MoveOut(); inflight.Len() > 0 {
+			cl.State.Inflight = inflight // [MQTT-3.1.2-5]
 			if cl.State.Inflight.maximumReceiveQuota == 0 && cl.ops.options.Capabilities.ReceiveMaximum != 0 {
 				cl.State.Inflight.ResetReceiveQuota(int32(cl.ops.options.Capabilities.ReceiveMaximum)) // server receive max per client
 				cl.State.Inflight.ResetSendQuota(int32(cl.Properties.Props.ReceiveMaximum))            // client receive max
@@ -1167,7 +1167,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 	// When it publishes a package with a qos > 0, the server treats
 	// the package as qos=0, and the client receives it as qos=1 or 2.
 	if pk.FixedHeader.Qos == 0 || cl.Net.Inline {
-		s.publishToSubscribers(pk)
+		pk.Deliveries = s.publishToSubscribers(pk)
 		s.hooks.OnPublished(cl, pk)
 		return nil
 	}
@@ -1199,7 +1199,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 		s.hooks.OnQosComplete(cl, ack)
 	}
 
-	s.publishToSubscribers(pk)
+	pk.Deliveries = s.publishToSubscribers(pk)
 	s.hooks.OnPublished(cl, pk)
 
 	return nil
@@ -1335,9 +1335,10 @@ func matchClientWildcards(subs []packets.Subscription, topic string) (packets.Su
 
 // deliverToSubscribers publishes a publish packet to all subscribers with
 // matching topic filters; inline subscriptions only see canonical topics.
-func (s *Server) deliverToSubscribers(pk packets.Packet, inline bool) {
+func (s *Server) deliverToSubscribers(pk packets.Packet, inline bool) []packets.Delivery {
+	pk.Deliveries = nil
 	if pk.Ignore || len(pk.TopicName) == 0 {
-		return
+		return nil
 	}
 
 	if pk.Created == 0 {
@@ -1393,7 +1394,7 @@ func (s *Server) deliverToSubscribers(pk packets.Packet, inline bool) {
 			for i := range entry.subs {
 				deliver(entry.subs[i].client, entry.subs[i].sub)
 			}
-			return
+			return pk.Deliveries
 		}
 		if !hasExact && hasWild {
 			for i := range wSnap.clients {
@@ -1402,7 +1403,7 @@ func (s *Server) deliverToSubscribers(pk packets.Packet, inline bool) {
 					deliver(wc.client, sub)
 				}
 			}
-			return
+			return pk.Deliveries
 		}
 		if hasExact && hasWild {
 			for i := range entry.subs {
@@ -1433,9 +1434,9 @@ func (s *Server) deliverToSubscribers(pk packets.Packet, inline bool) {
 					}
 				}
 			}
-			return
+			return pk.Deliveries
 		}
-		return
+		return pk.Deliveries
 	}
 
 	subscribers := s.Topics.Subscribers(pk.TopicName)
@@ -1461,6 +1462,7 @@ func (s *Server) deliverToSubscribers(pk packets.Packet, inline bool) {
 			}
 		}
 	}
+	return pk.Deliveries
 }
 
 func resetOutboundPacket(pk *packets.Packet) {
@@ -1490,6 +1492,7 @@ func (s *Server) publishToClient(cl *Client, sub packets.Subscription, pk packet
 
 func (s *Server) publishToClientPtr(cl *Client, sub packets.Subscription, pk *packets.Packet, wantReturnCopy bool) (packets.Packet, error) {
 	if sub.NoLocal && pk.Origin == cl.ID {
+		recordDelivery(pk, cl, true) // nothing left to do for this session
 		if wantReturnCopy {
 			return *pk, nil
 		}
@@ -1554,6 +1557,7 @@ func (s *Server) publishToClientPtr(cl *Client, sub packets.Subscription, pk *pa
 		// does not know the client is offline yet; keep such a message in the
 		// session's inflight instead, so a reconnect resends it.
 		if (cl.Net.Conn == nil || (cl.Closed() && cl.State.sessionReleased.Load())) && s.hooks.Provides(StoredQueuedMessages) {
+			recordDelivery(pk, cl, false)
 			var res packets.Packet
 			if wantReturnCopy {
 				res = *outPtr
@@ -1572,6 +1576,7 @@ func (s *Server) publishToClientPtr(cl *Client, sub packets.Subscription, pk *pa
 
 		if cl.State.Inflight.Len() >= int(s.Options.Capabilities.MaximumInflight) {
 			atomic.AddInt64(&s.Info.InflightDropped, 1)
+			recordDelivery(pk, cl, true) // dropped on purpose
 			s.Log.Warn("client store quota reached", "client", cl.ID, "listener", cl.Net.Listener)
 			var res packets.Packet
 			if wantReturnCopy {
@@ -1584,6 +1589,7 @@ func (s *Server) publishToClientPtr(cl *Client, sub packets.Subscription, pk *pa
 		i, err := cl.NextPacketID() // [MQTT-4.3.2-1] [MQTT-4.3.3-1]
 		if err != nil {
 			s.hooks.OnPacketIDExhausted(cl, *pk)
+			recordDelivery(pk, cl, true) // dropped on purpose
 			atomic.AddInt64(&s.Info.InflightDropped, 1)
 			s.Log.Warn("packet ids exhausted", "error", err, "client", cl.ID, "listener", cl.Net.Listener)
 			var res packets.Packet
@@ -1595,7 +1601,16 @@ func (s *Server) publishToClientPtr(cl *Client, sub packets.Subscription, pk *pa
 		}
 
 		outPtr.PacketID = uint16(i) // [MQTT-2.2.1-4]
-		added, deferred := cl.State.Inflight.SetOutbound(*outPtr)
+		added, deferred, kept := cl.State.Inflight.SetOutbound(*outPtr)
+		recordDelivery(pk, cl, kept)
+		if !kept { // a new connection has just taken over the session
+			var res packets.Packet
+			if wantReturnCopy {
+				res = *outPtr
+			}
+			resetOutboundPacket(outPtr)
+			return res, packets.CodeDisconnect
+		}
 		if deferred {
 			outPtr.Expiry = -1
 		}
@@ -1626,6 +1641,9 @@ func (s *Server) publishToClientPtr(cl *Client, sub packets.Subscription, pk *pa
 		resetOutboundPacket(outPtr)
 		return res, packets.CodeDisconnect
 	}
+	if outPtr.FixedHeader.Qos == 0 {
+		recordDelivery(pk, cl, true)
+	}
 
 	var res packets.Packet
 	if wantReturnCopy || outPtr.FixedHeader.Qos > 0 {
@@ -1649,6 +1667,14 @@ func (s *Server) publishToClientPtr(cl *Client, sub packets.Subscription, pk *pa
 	}
 
 	return res, nil
+}
+
+// recordDelivery notes for OnPublished whether a persistent session has got the
+// message. Other sessions end with their connection.
+func recordDelivery(pk *packets.Packet, cl *Client, kept bool) {
+	if !cl.sessionEndsWithConnection() {
+		pk.Deliveries = append(pk.Deliveries, packets.Delivery{ClientID: cl.ID, Topic: pk.TopicName, Kept: kept})
+	}
 }
 
 func (s *Server) publishRetainedToClient(cl *Client, sub packets.Subscription, existed bool) {

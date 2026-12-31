@@ -175,12 +175,7 @@ func (m *DatabaseManager) getOrOpenPostgres(ctx context.Context, cfg *stores.Dat
 	if p, ok := m.customPgPool[cfg.Name]; ok {
 		return p, nil
 	}
-	dsn := cfg.URL
-	if cfg.Username != "" || cfg.Password != "" {
-		dsn = fmt.Sprintf("%s?user=%s&password=%s", dsn, cfg.Username, cfg.Password)
-	}
-	dsn = strings.TrimPrefix(dsn, "jdbc:")
-	p, err := pgxpool.New(ctx, dsn)
+	p, err := pgxpool.New(ctx, storepg.DSN(cfg.URL, cfg.Username, cfg.Password))
 	if err != nil {
 		return nil, err
 	}

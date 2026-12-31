@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -435,7 +434,7 @@ func (m *Manager) openGroupDatabaseHandles(ctx context.Context, c stores.Archive
 		handles.sqliteDB = db
 		handles.owned = append(handles.owned, db.Close)
 	case stores.DatabaseConnectionPostgres:
-		db, err := storepg.Open(ctx, postgresDSN(conn.URL, conn.Username, conn.Password))
+		db, err := storepg.Open(ctx, storepg.DSN(conn.URL, conn.Username, conn.Password))
 		if err != nil {
 			return handles, err
 		}
@@ -470,27 +469,6 @@ func (m *Manager) openGroupDatabaseHandles(ctx context.Context, c stores.Archive
 		return handles, fmt.Errorf("group %s: unsupported database connection type %q", c.Name, conn.Type)
 	}
 	return handles, nil
-}
-
-func postgresDSN(raw, username, password string) string {
-	raw = strings.TrimPrefix(raw, "jdbc:")
-	if username == "" && password == "" {
-		return raw
-	}
-	u, err := url.Parse(raw)
-	if err == nil && u.Scheme != "" {
-		if password != "" {
-			u.User = url.UserPassword(username, password)
-		} else {
-			u.User = url.User(username)
-		}
-		return u.String()
-	}
-	sep := "?"
-	if strings.Contains(raw, "?") {
-		sep = "&"
-	}
-	return fmt.Sprintf("%s%suser=%s&password=%s", raw, sep, url.QueryEscape(username), url.QueryEscape(password))
 }
 
 func (m *Manager) buildLastValStore(ctx context.Context, c stores.ArchiveGroupConfig, handles groupDatabaseHandles) (stores.MessageStore, error) {

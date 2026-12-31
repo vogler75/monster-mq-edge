@@ -107,6 +107,12 @@ type QueueEnqueueResult struct {
 	Rejected []string
 }
 
+// QueueBatchAcker is a QueueStore that deletes several completed messages of a
+// client in one write.
+type QueueBatchAcker interface {
+	AckBatch(ctx context.Context, clientID string, messageUUIDs []string) error
+}
+
 type QueueStore interface {
 	Enqueue(ctx context.Context, clientID string, msg BrokerMessage) error
 	EnqueueMulti(ctx context.Context, msg BrokerMessage, clientIDs []string) error

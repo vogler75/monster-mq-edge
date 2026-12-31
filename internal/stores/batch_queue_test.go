@@ -215,7 +215,90 @@ func TestBatchingQueueCancellationRollsBackReservation(t *testing.T) {
 	}
 }
 
-func TestBatchingQueueFlushFailureRejectsNewAdmission(t *testing.T) {
+// While the database is away, messages wait in memory and are written once it is
+// back. Only messages above the memory limit are rejected.
+func TestBatchingQueueKeepsMessagesDuringFlushFailure(t *testing.T) {
+	underlying := newControlledQueueStore()
+	underlying.failCount.Store(2)
+	q, err := stores.NewBatchingQueueStore(context.Background(), underlying, 10, 5*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if err := q.Enqueue(context.Background(), "client", queueMessage("0")); err != nil {
+		t.Fatal(err)
+	}
+	<-underlying.started
+	for i := 1; i < 50; i++ {
+		if err := q.Enqueue(context.Background(), "client", queueMessage(fmt.Sprint(i))); err != nil {
+			t.Fatalf("message %d rejected: %v", i, err)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		n, err := underlying.Count(context.Background(), "client")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 50 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of 50 messages written", n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	batch, err := q.Dequeue(context.Background(), "client", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range batch {
+		if m.MessageUUID != fmt.Sprint(i) {
+			t.Fatalf("message %d is %s", i, m.MessageUUID)
+		}
+	}
+}
+
+func TestBatchingQueueLimitsBatchBytes(t *testing.T) {
+	underlying := &sizeLimitedQueueStore{QueueStore: storememory.NewQueueStore(30 * time.Second), limit: 16 << 20}
+	q, err := stores.NewBatchingQueueStore(context.Background(), underlying, 1000, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	msg := queueMessage("large")
+	msg.Payload = make([]byte, 1<<20)
+	for i := 0; i < 40; i++ {
+		if err := q.Enqueue(context.Background(), "client", msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := q.ResetVisibility(context.Background(), "client"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := underlying.Count(context.Background(), "client"); n != 40 {
+		t.Fatalf("%d of 40 messages written", n)
+	}
+}
+
+// sizeLimitedQueueStore rejects large batches like a database with a limit per commit.
+type sizeLimitedQueueStore struct {
+	*storememory.QueueStore
+	limit int
+}
+
+func (q *sizeLimitedQueueStore) EnqueueBatch(ctx context.Context, batch []stores.QueueBatchItem) error {
+	size := 0
+	for _, item := range batch {
+		size += len(item.Message.Payload)
+	}
+	if size > q.limit {
+		return errors.New("batch too large")
+	}
+	return q.QueueStore.EnqueueBatch(ctx, batch)
+}
+
+func TestBatchingQueueRejectsAboveMemoryLimit(t *testing.T) {
 	underlying := newControlledQueueStore()
 	underlying.failCount.Store(1)
 	q, err := stores.NewBatchingQueueStore(context.Background(), underlying, 1, time.Hour)
@@ -224,7 +307,9 @@ func TestBatchingQueueFlushFailureRejectsNewAdmission(t *testing.T) {
 	}
 	defer q.Close()
 
-	if err := q.Enqueue(context.Background(), "client", queueMessage("fails")); err != nil {
+	large := queueMessage("fails")
+	large.Payload = make([]byte, 64<<20)
+	if err := q.Enqueue(context.Background(), "client", large); err != nil {
 		t.Fatal(err)
 	}
 	<-underlying.started

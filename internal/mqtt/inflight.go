@@ -26,6 +26,7 @@ type Inflight struct {
 	sendQuota           int32                    // remaining outbound qos quota for flow control
 	maximumReceiveQuota int32                    // maximum allowed receive quota
 	maximumSendQuota    int32                    // maximum allowed send quota
+	movedOut            bool                     // another connection has taken over the messages
 }
 
 // NewInflights returns a new instance of an Inflight packets map.
@@ -84,9 +85,22 @@ func (i *Inflight) Len() int {
 // Clone returns a new instance of Inflight with the same message data.
 // This is used when transferring inflights from a taken-over session.
 func (i *Inflight) Clone() *Inflight {
-	c := NewInflights()
 	i.RLock()
 	defer i.RUnlock()
+	return i.cloneLocked()
+}
+
+// MoveOut returns a copy for the connection that takes over the session. From
+// then on SetOutbound refuses messages here, because nobody would send them.
+func (i *Inflight) MoveOut() *Inflight {
+	i.Lock()
+	defer i.Unlock()
+	i.movedOut = true
+	return i.cloneLocked()
+}
+
+func (i *Inflight) cloneLocked() *Inflight {
+	c := NewInflights()
 	for k, v := range i.internal {
 		c.internal[k] = v
 		if v.pk.Expiry < 0 {
@@ -135,9 +149,12 @@ func (i *Inflight) NextImmediate() (packets.Packet, bool) {
 // SetOutbound atomically checks and reserves send quota (when a maximum send quota is configured)
 // and stores an outbound QoS > 0 packet in the inflight map. If the send quota is exhausted,
 // the packet is marked as deferred (Expiry = -1) before storing.
-func (i *Inflight) SetOutbound(m packets.Packet) (added bool, deferred bool) {
+func (i *Inflight) SetOutbound(m packets.Packet) (added bool, deferred bool, kept bool) {
 	i.Lock()
 	defer i.Unlock()
+	if i.movedOut {
+		return false, false, false
+	}
 	i.quotaMu.Lock()
 	defer i.quotaMu.Unlock()
 
@@ -154,7 +171,7 @@ func (i *Inflight) SetOutbound(m packets.Packet) (added bool, deferred bool) {
 		}
 	}
 
-	return !i.putLocked(m), deferred
+	return !i.putLocked(m), deferred, true
 }
 
 // HasDeferred reports whether any inflight packet is currently deferred waiting on send quota.
