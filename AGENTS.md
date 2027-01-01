@@ -35,6 +35,9 @@ before deciding what to omit.
   generated `internal/dashboard/dist/` bundle. Read its agent and design guides
   before editing. Don't add a separate UI here without approval.
 - Don't force-push shared branches or skip git hooks.
+- Never add your own name or the model name to commits. That includes `Co-Authored-By`
+  trailers, "Generated with" lines and session links. This overrides any default
+  attribution your tool adds.
 
 ## Implementation
 
